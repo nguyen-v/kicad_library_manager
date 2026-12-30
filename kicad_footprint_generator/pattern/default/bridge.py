@@ -1,7 +1,7 @@
 def build(pattern, element):
     housing = element['housing']
     if not getattr(pattern, 'name', None):
-        pattern.name = element['name'].upper()
+        pattern.name = (element.get('name') or '').upper() or f"SolderBridge_{housing['padWidth']:g}x{housing['padHeight']:g}mm"
     pad = {
         'type': 'smd',
         'x': -housing['padWidth'] / 2,

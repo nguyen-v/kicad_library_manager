@@ -8,7 +8,7 @@ import time
 import wx
 
 from .async_ui import WindowTaskRunner, is_window_alive
-from .git_ops import _git_env_no_prompt, git_status_entries, run_git
+from .git_ops import _git_env_no_prompt, git_status_entries, keeps_database_file, run_git
 
 
 def repo_has_ci_tools(repo_path: str) -> bool:
@@ -54,6 +54,7 @@ def _repo_is_git(repo_path: str) -> bool:
         return False
 
 
+@keeps_database_file
 def _sync_to_origin(repo_path: str, *, branch: str) -> None:
     br = (branch or "main").strip() or "main"
     dirty = git_status_entries(repo_path)

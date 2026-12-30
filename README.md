@@ -7,6 +7,7 @@ Version history: [CHANGELOG.md](CHANGELOG.md).
 - submit part/category requests via GitHub (`Requests/*.json`)
 - fetch/sync a local clone/submodule
 - browse/edit parts and browse symbols/footprints with previews
+- generate footprints with [optional embedded STEP models and a 3D preview](#3c-generate-a-footprint)
 - initialize a brand-new database repo with the required CI scaffolding
 
 **Requirements:** KiCad 9 or 10 (PCB Editor), with the **KiCad API** enabled.
@@ -167,12 +168,43 @@ This plugin manages a *KiCad database repo*, but KiCad still needs to be told ab
 - **Add the dependent symbol + footprint libraries**:
   - KiCad → **Preferences → Manage Symbol Libraries…**: add the repo's symbol libraries under `Symbols/` (and any other symbol libraries your database rows reference).
   - KiCad → **Preferences → Manage Footprint Libraries…**: add the repo's footprint libraries under `Footprints/` (and any other footprint libraries your database rows reference).
-- **3D models are not generated**:
-  - The bundled footprint generator generates `.kicad_mod` footprints only. It does **not** create 3D models.
-  - If you want 3D models, add them externally (e.g. step/wrl files + set the 3D model references in KiCad).
-- **Footprint generator notes (IPC-7351 / solder goals)**:
-  - The footprint generator currently uses IPC-7351-style calculations with solder joint goals defined by PCB Libraries' Footprint Expert tables to meet J-STD-001. See: [Solder Joint Goal Tables (Footprint Expert user guide)](https://www.pcblibraries.com/products/fpx/userguide/default.asp?ch=1.7)
-  - It is under active development; **not all package types shown in the dropdown are supported yet**.
+
+### 3c) Generate a footprint
+
+Open **Create footprint**, select a package and enter the dimensions from its drawing in millimetres. The field labels describe the direction of each measurement. Check the preview against the manufacturer's land pattern, particularly pin 1 and the exposed pad.
+
+- **Calculation** controls how the pad dimensions are derived. The default `minmax` uses IPC-7351B-style calculations with component, fabrication and placement tolerances. `nominal` uses nominal dimensions and a separate set of solder joint goals. See [PCB Libraries' solder joint tables](https://www.pcblibraries.com/products/fpx/userguide/default.asp?ch=1.7).
+- **Density** controls how much room the lands need. Choose Least, Nominal, Most or all three. The same package and density have the same automatic name under both calculation methods. Use the name override to keep both versions.
+- **Exposed pad paste** offers windows with approximately 60% coverage, full coverage or no paste. For a via grid, set both counts above zero. The generated vias have a 0.25 mm drill and a 0.55 mm copper diameter. Check the paste and via pattern against the datasheet and fabrication process.
+- **Grid pin names** skip I, O, Q, S, X and Z. Before replacing an older grid footprint, compare its pad numbers with the symbol and datasheet.
+
+#### Optional 3D models
+
+**Preview 3D** renders a temporary board with KiCad CLI. **Embed STEP model** adds a coloured model to each generated `.kicad_mod` file. No separate model directory is needed. Generation uses nominal in-plane dimensions and maximum height where available. Models are approximations for visualization and mechanical review.
+
+The 37 surface-mount patterns support STEP. DIP, radial parts, mounting holes and solder bridges remain 2D. You can generate 2D footprints without installing any CAD packages.
+
+For 3D, run these commands from the plugin folder using Python 3.12. On Linux or macOS use
+
+```sh
+python3.12 -m venv "$HOME/.kicad-library-manager/step"
+"$HOME/.kicad-library-manager/step/bin/python" -m pip install -r kicad_footprint_generator/requirements-step.txt
+```
+
+On Windows use PowerShell
+
+```powershell
+py -3.12 -m venv "$HOME\.kicad-library-manager\step"
+& "$HOME\.kicad-library-manager\step\Scripts\python.exe" -m pip install -r kicad_footprint_generator/requirements-step.txt
+```
+
+The plugin finds this environment automatically. To use an existing CAD environment, set `KICAD_LIBRARY_MANAGER_MODEL_PYTHON` to its Python executable before starting KiCad. If neither is configured, the worker uses the current Python interpreter.
+
+For command-line generation, supply the same element JSON used by the Python generator. For example, from the plugin folder run
+
+```sh
+python -m kicad_footprint_generator.generate --kind soic --element element.json --out Demo.pretty --step
+```
 
 ---
 
