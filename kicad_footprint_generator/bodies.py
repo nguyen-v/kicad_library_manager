@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from math import copysign, cos, hypot, pi, radians, sin
 
-from build123d import Axis, Box, Circle, Cylinder, Edge, Face, GeomType, Polygon, Pos, Rectangle, RectangleRounded, Rot, SlotOverall, Solid, Sphere, Vector, Wire, chamfer, extrude, fillet, loft, revolve
+from build123d import Axis, Box, Circle, Cylinder, Edge, Face, GeomType, Plane, Polygon, Pos, Rectangle, RectangleRounded, Rot, SlotOverall, Solid, Sphere, Vector, Wire, chamfer, extrude, fillet, loft, revolve
 
 from .solid import Piece
 
@@ -452,10 +452,21 @@ def cga(v):
 
 
 def dfn(v):
-    """2 to 4 contacts under a block: small diodes, crystals, power inductors"""
+    """Two to four bottom terminals. Ceramic elements sit on thin electrodes,
+    while the lead frame of a plastic package is set into the case."""
     l, w, h, e, b, what = v['bodyLength'], v['bodyWidth'], v['height'], v['leadLength'], v['leadWidth'], v.get('componentType', 'inductor')
     top = h * .8 if what == 'crystal' else h
-    shell = box(-l / 2, -w / 2, .02, l / 2, w / 2, top, .06 * min(w, h) if what.startswith('inductor') else EDGE)
+    ceramic = what == 'capacitor'
+    plastic = what in ('diode', 'diode_non_polarized', 'transistor', 'capacitor_polarized')
+    thickness = min(.055, .08 * h) if ceramic else min(.1, .22 * h)
+    base = thickness if ceramic else min(.02, thickness / 2)
+    edge = min(l, w, top - base)
+    radius = EDGE
+    if ceramic:
+        radius = min(.12, .12 * edge)
+    elif plastic or what.startswith('inductor'):
+        radius = min(.055, .06 * edge)
+    shell = box(-l / 2, -w / 2, base, l / 2, w / 2, top, radius)
     colour = {'crystal': 'white ceramic', 'inductor': 'ferrite', 'inductor_precision': 'ferrite', 'led': 'white plastic', 'capacitor': 'ceramic', 'resistor': 'white ceramic', 'fuse': 'white ceramic'}.get(what, 'chip')
     more = []
     if what == 'crystal':
@@ -465,19 +476,34 @@ def dfn(v):
         cup = loft([Pos(0, 0, z) * RectangleRounded(k * l, k * w, .15 * w) for z, k in ((h - deep, .62), (h + .001, .74))], ruled=True)
         cut = .1 * w                                # the corner at the cathode is missing
         shell, more = shell - cup - Pos(-l / 2, w / 2, 0) * Rot(0, 0, 45) * Box(2 ** .5 * cut, 2 ** .5 * cut, 3 * h), [Piece('filling', loft([Pos(0, 0, z) * RectangleRounded(k * l, k * w, .15 * w) for z, k in ((h - deep, .62), (h - .02, .73))], ruled=True), 'phosphor')]
-    striped = what in ('diode', 'capacitor_polarized') and len(v.get('places') or []) < 3
-    out = [Piece('body', shell, colour), *more, *([band(l, w, h)] if striped else [])]
-    if v.get('places') and len(v['places']) > 2:
-        small = v['places']
-        if len(small) == 3 and v.get('largePadWidth'):                     # the last one is the large pad
-            *small, big = small
-            out.append(Piece('large contact', box(-v['largePadLength'] / 2, -v['largePadWidth'] / 2, 0, v['largePadLength'] / 2, v['largePadWidth'] / 2, .1), 'matte metal', [big]))
-        return [*out, Piece('contact', box(-e / 2, -b / 2, 0, e / 2, b / 2, .1), 'matte metal', small)]
-    x = l / 2 - (v.get('pullBack') or 0)
-    if v.get('pitch1'):                             # from the middle of one contact to the middle of the other
-        x = min(x, v['pitch1'] / 2 + e / 2)
-    inside = x < l / 2 - .02
-    return [*out, Piece('contact', box(x - e, -b / 2, 0, x + (0 if inside else .003), b / 2, .1), 'matte metal', BOTH)]
+    places = v.get('places') or []
+    if len(places) <= 2:
+        if what in ('diode', 'capacitor_polarized'):
+            more.append(top_band(shell, h))
+        # Keep the contact centre on the specified pitch, respecting pullback.
+        x = (l - e) / 2 - (v.get('pullBack') or 0)
+        if v.get('pitch1'):
+            x = min(x, v['pitch1'] / 2)
+        places = [(-x, 0, 0), (x, 0, 0)]
+    elif plastic:
+        more.extend(dot(v, on(shell, h), h))
+
+    terminals = []
+    if len(places) == 3 and v.get('largePadWidth'):
+        *places, big = places
+        terminals.append(('large contact', v['largePadLength'], v['largePadWidth'], [big]))
+    terminals.append(('contact', e, b, places))
+    for name, length, width, at in terminals:
+        r = min(.075, .12 * min(length, width))
+        metal = extrude(RectangleRounded(length, width, r), thickness)
+        if ceramic:
+            metal = rounded(metal, metal.edges().filter_by(Plane.XY), thickness * .25)
+        else:
+            # Cut pockets so that even flush terminals have a visible metal
+            # flank, without coincident side faces or an oversized outline.
+            shell = carve(shell, metal, at)
+        more.append(Piece(name, metal, 'matte metal', at))
+    return [Piece('body', shell, colour), *more]
 
 
 # ------------------------------------------------------------------ metal on the walls

@@ -140,6 +140,39 @@ class StepTests(unittest.TestCase):
                 self.assertTrue(x0 < box.min.X < box.max.X < 0)
                 self.assertTrue(y0 < box.min.Y < box.max.Y < y1)
 
+    def test_dfn_terminals_and_markings(self):
+        from build123d import Solid
+        from kicad_footprint_generator import bodies, solid
+
+        for what, count, mark in (("capacitor", 2, None), ("diode", 2, "band"),
+                                  ("transistor", 3, "pin 1"), ("diode", 4, "pin 1")):
+            with self.subTest(component=what, count=count):
+                fields = {key: value for _, key, value, _ in schema_for_kind("dfn")}
+                fields.update(componentType=what, leadCount=count)
+                fields.update(lead_example_changes("dfn", fields))
+                element = example("dfn", **fields)
+                pattern = build_pattern("dfn", element)
+                sizes = step_model.parameters("dfn", element["housing"], pattern.shapes)
+                case, *parts = bodies.dfn(sizes)
+                shell = Solid(case.shape)
+                marks = [p for p in parts if p.name in ("band", "pin 1")]
+                self.assertEqual([p.name for p in marks], [mark] if mark else [])
+                if mark == "pin 1":
+                    center = Solid(marks[0].shape).center()
+                    self.assertGreater(center.X * sizes["first"][0], 0)
+                    self.assertGreater(center.Y * sizes["first"][1], 0)
+                if what == "capacitor":
+                    self.assertEqual(case.colour, solid.rgb("ceramic"))
+                    self.assertGreater(shell.bounding_box().min.Z, .04)
+                for piece in parts:
+                    if "contact" not in piece.name:
+                        continue
+                    for loc in piece.places:
+                        foot = Solid(piece.shape.Moved(solid.place(*loc)))
+                        self.assertAlmostEqual(foot.bounding_box().min.Z, 0, delta=1e-6)
+                        self.assertLess(foot.distance_to(shell), 1e-6)
+                        self.assertIsNone(shell & foot, "Metal occupies the same volume as the case")
+
     def check_assembly(self, shape, pattern, sizes):
         from build123d import Compound, Face, Pos, Wire
 

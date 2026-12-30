@@ -4,6 +4,7 @@
 
 - Generate and preview coloured STEP models for 37 surface-mount package families. Models travel inside the footprint. The CAD environment is optional.
 - Connect short SOJ leads to the case and keep polarity bands within the molded top. Update example dimensions when switching lead counts and reject overlapping DFN pads.
+- Model DFN capacitor electrodes and rounded ceramic edges. Recess molded DFN contacts and place pin-one marks on multi-terminal semiconductor packages.
 - Choose tolerance-based or nominal calculations independently of land density. Correct lead spans, toe and heel allowances, pad spacing and package orientation.
 - Add CFP, PLCC, LCC, SOT-89 variants, side contacts and oscillator families. Use consistent names, dimension labels, fabrication drawings, courtyards and pin-one marks.
 - Support exposed-pad paste windows and thermal via grids. Grid rows skip ambiguous letters, so check BGA pin assignments when replacing an existing footprint.
