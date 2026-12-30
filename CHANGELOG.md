@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.5.0 — Unreleased
+## 1.5.0 — 2026-12-30
 
 - Generate and preview coloured STEP models for 37 surface-mount package families. Models travel inside the footprint. The CAD environment is optional.
 - Connect short SOJ leads to the case and keep polarity bands within the molded top. Update example dimensions when switching lead counts and reject overlapping DFN pads.
