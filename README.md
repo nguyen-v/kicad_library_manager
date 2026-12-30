@@ -147,8 +147,8 @@ Recommended: add your database repo to each project as a submodule under `<proje
 Open the plugin, then click **Settings…** and set:
 
 - **Local database path**: your local clone/submodule of the database repo
-- **Remote database URL**: a git URL or `OWNER/REPO`
-- **Branch**: usually `main`
+- **Repository URL** accepts a GitHub page URL such as `https://github.com/owner/repository`, GitHub shorthand or a Git remote. The field displays GitHub HTTPS links without `.git` and keeps SSH addresses as entered.
+- **Branch** defaults to `main`. Pasting a GitHub branch link or `owner/repository@branch` fills both fields.
 - **DBL filename**: the `Database/*.kicad_dbl` filename to use when initializing a new repo (existing repos can keep any name)
 
 If you created an empty repo for your database, click:

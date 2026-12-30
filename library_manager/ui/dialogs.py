@@ -39,26 +39,19 @@ class RepoSettingsDialog(wx.Dialog):
         repo_row.Add(browse_btn, 0)
         grid.Add(repo_row, 1, wx.EXPAND)
 
-        grid.Add(wx.StaticText(self, label="Remote database URL"), 0, wx.ALIGN_CENTER_VERTICAL)
-        # Prefer the single-field URL; fall back to reconstructing from legacy fields.
-        guess = (cfg.remote_db_url or "").strip()
-        owner_guess = (getattr(cfg, "github_owner", "") or "").strip()
-        repo_guess = (getattr(cfg, "github_repo", "") or "").strip()
-        if not guess and (owner_guess and repo_guess):
-            guess = f"https://github.com/{owner_guess}/{repo_guess}.git"
-        self.remote_url = wx.TextCtrl(self, value=str(guess or ""))
-        try:
-            self.remote_url.SetHint("e.g. git@github.com:OWNER/REPO.git or https://github.com/OWNER/REPO.git or OWNER/REPO")
-        except Exception:
-            pass
-        grid.Add(self.remote_url, 1, wx.EXPAND)
+        grid.Add(wx.StaticText(self, label="Repository URL"), 0, wx.ALIGN_CENTER_VERTICAL)
+        address, branch = self._saved_remote(cfg, self.repo.GetValue())
+        self.remote_url = wx.TextCtrl(self, value=address)
+        self.remote_url.SetHint("https://github.com/owner/repository")
+        self.remote_url.Bind(wx.EVT_KILL_FOCUS, self._on_remote_blur)
+        remote = wx.BoxSizer(wx.VERTICAL)
+        remote.Add(self.remote_url, 0, wx.EXPAND)
+        remote.Add(wx.StaticText(self, label="Paste a repository URL, SSH address or GitHub owner/repository."), 0, wx.TOP, 4)
+        grid.Add(remote, 1, wx.EXPAND)
 
         grid.Add(wx.StaticText(self, label="Branch"), 0, wx.ALIGN_CENTER_VERTICAL)
-        self.base = wx.TextCtrl(self, value=str(cfg.github_base_branch or "main"))
-        try:
-            self.base.SetHint("main")
-        except Exception:
-            pass
+        self.base = wx.TextCtrl(self, value=branch or "main")
+        self.base.SetHint("main")
         grid.Add(self.base, 1, wx.EXPAND)
 
         # DBL filename (used by initializer; not required for existing repos).
@@ -117,6 +110,37 @@ class RepoSettingsDialog(wx.Dialog):
 
         self.Bind(wx.EVT_BUTTON, self._on_ok, id=wx.ID_OK)
 
+    @staticmethod
+    def _saved_remote(cfg: Config, path: str) -> tuple[str, str]:
+        guess = (cfg.remote_db_url or "").strip()
+        if not guess and cfg.github_owner and cfg.github_repo:
+            guess = f"{cfg.github_owner}/{cfg.github_repo}"
+        url, branch = Config.remote_fields(guess, cfg.github_base_branch)
+        # A shared GitHub URL can point at a checkout that uses an SSH key.
+        # Keep that transport when the user saves unrelated settings.
+        if path and os.path.exists(os.path.join(path, ".git")) and url.startswith("https://github.com/"):
+            from .git_ops import run_git
+
+            try:
+                origin = run_git(["git", "config", "--local", "--get", "remote.origin.url"], cwd=path)
+            except (OSError, RuntimeError):
+                origin = ""
+            if origin.startswith(("git@github.com:", "ssh://git@github.com/")):
+                owner, repo, _ = Config.parse_remote_db_url(origin)
+                if owner and f"https://github.com/{owner}/{repo}".casefold() == url.casefold():
+                    url = origin
+        return url, branch
+
+    def _remote_fields(self) -> tuple[str, str]:
+        url, branch = Config.remote_fields(self.remote_url.GetValue(), self.base.GetValue())
+        self.remote_url.ChangeValue(url)
+        self.base.ChangeValue(branch)
+        return url, branch or "main"
+
+    def _on_remote_blur(self, event: wx.FocusEvent) -> None:
+        self._remote_fields()
+        event.Skip()
+
     def _on_browse_repo(self, _evt: wx.CommandEvent) -> None:
         """
         Pick a local repo folder.
@@ -170,10 +194,9 @@ class RepoSettingsDialog(wx.Dialog):
         # Load repo-local settings (portable) to avoid cross-project leakage.
         try:
             eff = Config.load_effective(picked)
-            if (eff.remote_db_url or "").strip():
-                self.remote_url.SetValue(str(eff.remote_db_url or ""))
-            if (eff.github_base_branch or "").strip():
-                self.base.SetValue(str(eff.github_base_branch or "main"))
+            url, branch = self._saved_remote(eff, picked)
+            self.remote_url.ChangeValue(url)
+            self.base.ChangeValue(branch or "main")
             if (eff.dbl_filename or "").strip():
                 self.dbl.SetValue(str(eff.dbl_filename or ""))
         except Exception:
@@ -225,13 +248,12 @@ class RepoSettingsDialog(wx.Dialog):
         if rp:
             self._repo_path = rp
             self._cfg.repo_path = rp
-        url = (self.remote_url.GetValue() or "").strip()
+        url, branch = self._remote_fields()
         self._cfg.remote_db_url = url
-        owner, repo, branch_from_url = Config.parse_remote_db_url(url)
+        owner, repo, _ = Config.parse_remote_db_url(url)
         # Keep legacy fields populated for existing code paths.
         self._cfg.github_owner = owner
         self._cfg.github_repo = repo
-        branch = (self.base.GetValue() or "").strip() or (branch_from_url or "").strip() or "main"
         self._cfg.github_base_branch = branch
         dbl = (self.dbl.GetValue() or "").strip()
         if not dbl:
@@ -280,7 +302,7 @@ class RepoSettingsDialog(wx.Dialog):
             wx.MessageBox("Local database path is not set.", "Initialize database repo", wx.OK | wx.ICON_WARNING, parent=self)
             return
 
-        url = (self.remote_url.GetValue() or "").strip()
+        url, branch = self._remote_fields()
         # Best effort: ensure origin exists before we require it.
         try:
             if url:
@@ -288,7 +310,6 @@ class RepoSettingsDialog(wx.Dialog):
         except Exception:
             pass
 
-        branch = (self.base.GetValue() or "").strip() or "main"
         dbl = (self.dbl.GetValue() or "").strip() or "library.kicad_dbl"
 
         try:
@@ -375,7 +396,7 @@ class RepoSettingsDialog(wx.Dialog):
             wx.MessageBox("Local database path is not set.", "Update repo tools", wx.OK | wx.ICON_WARNING, parent=self)
             return
 
-        branch = (self.base.GetValue() or "").strip() or "main"
+        _, branch = self._remote_fields()
 
         try:
             ensure_git_clean_and_origin(repo_path)

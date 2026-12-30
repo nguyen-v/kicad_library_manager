@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from dataclasses import dataclass
 
 
@@ -93,87 +94,41 @@ class Config:
             f.write("\n")
 
     @staticmethod
-    def parse_remote_db_url(url: str) -> tuple[str, str, str]:
-        """
-        Parse a GitHub-style repo URL (or "owner/repo") into (owner, repo, branch_from_url).
-
-        Accepted examples:
-        - https://github.com/OWNER/REPO
-        - https://github.com/OWNER/REPO/tree/BRANCH
-        - git@github.com:OWNER/REPO.git
-        - OWNER/REPO
-        - OWNER/REPO@BRANCH
-        """
+    def _remote_parts(url: str) -> tuple[str, str, str, str]:
+        """Return display address, GitHub owner, repository and optional branch."""
         raw = str(url or "").strip()
-        if not raw:
-            return ("", "", "main")
-
-        branch = ""
-        s = raw
-        # Optional "@branch" suffix.
-        if "@" in s and not s.startswith("http"):
-            # for safety, only treat '@' suffix as branch in shorthand forms
-            left, right = s.rsplit("@", 1)
-            if "/" in left and right and " " not in right and "/" not in right:
-                s, branch = left.strip(), right.strip()
-        elif "@" in s and s.startswith("http"):
-            # allow https://...@branch too (rare)
-            left, right = s.rsplit("@", 1)
-            if right and " " not in right and "/" not in right:
-                s, branch = left.strip(), right.strip()
-
-        owner = repo = ""
-        # git@github.com:OWNER/REPO(.git)
-        if s.startswith("git@github.com:") and ":" in s:
-            path = s.split(":", 1)[1].strip()
-            if path.endswith(".git"):
-                path = path[:-4]
-            parts = [p for p in path.split("/") if p]
-            if len(parts) >= 2:
-                owner, repo = parts[0], parts[1]
-        # https://github.com/OWNER/REPO(/tree/BRANCH)
-        elif "github.com/" in s:
-            try:
-                after = s.split("github.com/", 1)[1]
-            except Exception:
-                after = ""
-            after = after.split("?", 1)[0].split("#", 1)[0]
-            parts = [p for p in after.split("/") if p]
-            if len(parts) >= 2:
-                owner, repo = parts[0], parts[1]
-                if repo.endswith(".git"):
-                    repo = repo[:-4]
-            # Optional /tree/<branch>
-            if len(parts) >= 4 and parts[2] == "tree" and parts[3]:
-                branch = branch or parts[3]
-        # OWNER/REPO
+        match = re.fullmatch(
+            r"(?:(?P<ssh>git@github\.com:|ssh://git@github\.com/)|(?:https?://)?(?:www\.)?github\.com/)?"
+            r"(?P<owner>[A-Za-z0-9][\w.-]*)/(?P<repo>[\w.-]+?)(?P<suffix>\.git)?"
+            r"(?:(?:/tree/|@)(?P<branch>[^\s?#]+?))?/?(?:[?#].*)?",
+            raw,
+        )
+        if not match:
+            return raw, "", "", ""
+        owner, repo = match["owner"], match["repo"]
+        if match["ssh"]:
+            display = match["ssh"] + owner + "/" + repo + (match["suffix"] or "")
         else:
-            parts = [p for p in s.split("/") if p]
-            if len(parts) == 2:
-                owner, repo = parts[0], parts[1]
-                if repo.endswith(".git"):
-                    repo = repo[:-4]
+            display = f"https://github.com/{owner}/{repo}"
+        return display, owner, repo, match["branch"] or ""
 
-        br = (branch or "").strip()
-        return (str(owner or "").strip(), str(repo or "").strip(), br)
+    @staticmethod
+    def remote_fields(url: str, branch: str = "") -> tuple[str, str]:
+        """Split legacy shorthand and pasted branch links into the two settings fields."""
+        display, _, _, inline = Config._remote_parts(url)
+        return display, inline or str(branch or "").strip()
+
+    @staticmethod
+    def parse_remote_db_url(url: str) -> tuple[str, str, str]:
+        """Return GitHub owner, repository and branch for older callers."""
+        _, owner, repo, branch = Config._remote_parts(url)
+        return owner, repo, branch
 
     @staticmethod
     def normalize_remote_repo_url(url: str) -> str:
-        """
-        Return a git-fetchable remote URL.
-
-        - Keeps SSH/HTTPS URLs as-is (strips whitespace)
-        - Accepts "OWNER/REPO" and converts to "https://github.com/OWNER/REPO.git"
-        """
-        raw = str(url or "").strip()
-        if not raw:
-            return ""
-        if raw.startswith(("git@", "ssh://", "https://", "http://")):
-            return raw
-        owner, repo, _br = Config.parse_remote_db_url(raw)
-        if owner and repo:
-            return f"https://github.com/{owner}/{repo}.git"
-        return raw
+        """Use a clone URL for Git, preserving explicit SSH and non-GitHub remotes."""
+        display, owner, _, _ = Config._remote_parts(url)
+        return display + ".git" if owner and display.startswith("https://") else display
 
     @staticmethod
     def load(path: str | None = None) -> "Config":

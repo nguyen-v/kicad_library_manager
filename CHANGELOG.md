@@ -9,6 +9,7 @@
 - Add CFP, PLCC, LCC, SOT-89 variants, side contacts and oscillator families. Use consistent names, dimension labels, fabrication drawings, courtyards and pin-one marks.
 - Support exposed-pad paste windows and thermal via grids. Grid rows skip ambiguous letters, so check BGA pin assignments when replacing an existing footprint.
 - Keep the open parts database in sync across Git updates on filesystems with hard links and POSIX locks.
+- Show GitHub repository URLs and branches in separate fields. Accept pasted branch links and preserve SSH remotes.
 
 ## 1.4.1
 
