@@ -46,7 +46,7 @@ except Exception:
 from .generate import build_pattern, generate_footprint
 from .pattern.common import thermal
 from .pattern.common.naming import NAMES
-from .form_model import CALCULATION, KINDS, compute_auto_name, element_from_fields, schema_for_kind
+from .form_model import CALCULATION, KINDS, compute_auto_name, element_from_fields, lead_example_changes, schema_for_kind
 
 
 def _form_specs(kind):
@@ -765,7 +765,8 @@ class FootprintGeneratorDialog(wx.Dialog):
                 except Exception:
                     if c.GetCount() > 0:
                         c.SetSelection(0)
-                c.Bind(wx.EVT_CHOICE, lambda _e: (self._schedule_hints_update(), self._schedule_preview_update()))
+                c.Bind(wx.EVT_CHOICE, self._on_lead_count if path == "leadCount" else
+                       lambda _e: (self._schedule_hints_update(), self._schedule_preview_update()))
                 ctrl = c
             elif isinstance(default, int):
                 c = wx.SpinCtrl(self._fields_scroll, min=-1000000, max=1000000, initial=int(default))
@@ -783,6 +784,13 @@ class FootprintGeneratorDialog(wx.Dialog):
 
         self._fields_scroll.Layout()
         self._fields_scroll.FitInside()
+
+    def _on_lead_count(self, _event):
+        fields = self._gather_fields(include_nominal_mean=False)
+        for key, value in lead_example_changes(self.kind.GetStringSelection(), fields).items():
+            self._field_ctrls[key].ChangeValue(str(value))
+        self._schedule_hints_update()
+        self._schedule_preview_update()
 
     def _reset_kind_ui_to_defaults_best_effort(self) -> None:
         """
