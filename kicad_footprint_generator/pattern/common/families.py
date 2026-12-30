@@ -123,6 +123,8 @@ def sot223(pattern, element) -> None:
     """leads on the left, one wide lead on the right that carries the heat"""
     h = element['housing']
     n, pitch = int(h['leadCount']), h['pitch']
+    if not 4 <= n <= 6 or pitch <= nom(h['leadWidth']) or (n - 2) * pitch + nom(h['leadWidth']) > nom(h['bodyLength']) + 1e-6:
+        raise ValueError('SOT-223 needs 3 to 5 separate leads opposite the tab. Check pitch, lead width and body length.')
     form = calc._sot_form(pattern.__dict__, h)
     small = row(pattern, h, form, pitch, h['leadSpan'], plastic=nom(h['bodyWidth']))
     wide = row(pattern, h, form, pitch, h['leadSpan'], width=h['leadWidth2'], plastic=nom(h['bodyWidth']), pitch=False)
@@ -216,6 +218,8 @@ def side_concave(pattern, element) -> None:
         return two_ends(pattern, element, 'concave', short in ('DIOSC', 'LEDSC'))
     if n != 4 or not h.get('pitch'):
         raise ValueError('a side concave part has 2 or 4 contacts, and with 4 it needs the pitch')
+    if h['pitch'] <= nom(h['leadWidth']) or h['pitch'] + nom(h['leadWidth']) > nom(h['bodyWidth']) + 1e-6:
+        raise ValueError('The two contacts on each end must fit across the body without touching. Check pitch and lead width.')
     pad = row(pattern, h, 'side', h['pitch'], h['bodyLength'])
     dual(pattern, 4, h['pitch'], pad)
     draw(pattern, pad['courtyard'], middle_box(h, 'bodyLength', 'bodyWidth'))

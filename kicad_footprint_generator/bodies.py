@@ -144,10 +144,12 @@ def straight(tip, foot, half_body, t, width):
     return lead + box(tip - foot, -width / 2, 0, half_body, width / 2, .03) if tip - foot < half_body - .005 else lead
 
 
-def inward(span, foot, half_body, exit_z, low, t, width, curl=False):
+def inward(span, foot, half_body, exit_z, t, width, curl=False):
     """Bent under the body: flat (SMA, tantalum, L leads), or rolled up like a J. Without room beside the body it comes out of the bottom."""
     x, z = span / 2 - t / 2, t / 2
-    start = [(half_body - .1, exit_z), (x, exit_z)] if x - t / 2 > half_body - .02 else [(x, low + .1)]
+    # The bottom of a drafted case is narrower than its mould seam. Anchor
+    # short leads at the seam too, or the bend can hang clear of the case.
+    start = [(half_body - max(.1, t), exit_z), (x, exit_z)] if x > half_body else [(x, exit_z)]
     bends = [1.2 * t] * (len(start) - 1)
     if not curl:
         return strip([*start, (x, z), (span / 2 - foot, z)], t, width, [*bends, min(BEND * t, max(1.2 * t, .6 * foot))])
@@ -320,7 +322,7 @@ def rolled(v, curl):
     w, d, h = v['bodyWidth'], v['bodyLength'], v['height']
     t = .15 if h < 1.5 else .2
     low = min(.6, h * .2)
-    one = inward(v['leadSpan'], v['leadLength'], w / 2, low + (h - low) / 2, low, t, v['leadWidth'], curl)
+    one = inward(v['leadSpan'], v['leadLength'], w / 2, low + (h - low) / 2, t, v['leadWidth'], curl)
     return [*dotted(v, molded(w, d, low, h)), Piece('lead', one, 'matte metal', dual(int(v['leadCount']), v['pitch']))]
 
 
@@ -343,7 +345,7 @@ def plcc(v):
     """J leads on four sides; pin 1 is in the middle of the top side, the corner to its left is cut"""
     w, d, h, t = v['bodyWidth'], v['bodyLength'], v['height'], .25
     low = min(.6, .15 * h)
-    side, end = (inward(span, v['leadLength'], half, low + (h - low) / 2, low, t, v['leadWidth'], True) for span, half in ((v['rowSpan'], w / 2), (v['columnSpan'], d / 2)))
+    side, end = (inward(span, v['leadLength'], half, low + (h - low) / 2, t, v['leadWidth'], True) for span, half in ((v['rowSpan'], w / 2), (v['columnSpan'], d / 2)))
     return [*dotted(v, molded(w, d, low, h, cut=.1 * min(w, d))), *four(v, side, end)]
 
 
@@ -375,7 +377,7 @@ def boxed_oscillator(v, curl):
     w, d, h, t = v['bodyWidth'], v['bodyLength'], v['height'], .25
     low = min(.8, .2 * h)
     base = low + .2 * (h - low)
-    one = inward(v['leadSpan'], v['leadLength'], w / 2, low + .1 * (h - low), low, t, v['leadWidth'], curl)
+    one = inward(v['leadSpan'], v['leadLength'], w / 2, low + .1 * (h - low), t, v['leadWidth'], curl)
     can = Pos(0, 0, base) * extrude(RectangleRounded(.96 * w, .97 * d, .12 * w), h - base)
     can = rounded(can, can.edges().filter_by(lambda e: e.center().Z > h - 1e-4), .3)
     rim = Pos(0, 0, base) * extrude(RectangleRounded(w, d, .13 * w), min(.2, .1 * (h - base)))              # the edge it is welded at
@@ -596,9 +598,16 @@ def bent_two(v):
     long, wide, t, low = max(v['bodyWidth'], v['bodyLength']), min(v['bodyWidth'], v['bodyLength']), .2 if h > 1.2 else .12, .05
     long, what = min(long, s - 2 * t), v.get('componentType', 'diode')
     colour = {'capacitor_polarized': 'yellow plastic', 'inductor': 'ferrite', 'inductor_precision': 'ferrite', 'resistor': 'matte black', 'led': 'white plastic'}.get(what, 'chip')
-    lead = inward(s, l, long / 2, low + (h - low) / 2, low, t, b)
-    stripe = [band(long, wide, h, 'matte black' if colour in ('yellow plastic', 'white plastic') else 'marking')] if what in ('diode', 'capacitor_polarized', 'led') else []
-    return [Piece('body', molded(long, wide, low, h), colour), Piece('lead', lead, 'matte metal', BOTH), *stripe]
+    lead = inward(s, l, long / 2, low + (h - low) / 2, t, b)
+    body = molded(long, wide, low, h)
+    stripe = [top_band(body, h, 'matte black' if colour in ('yellow plastic', 'white plastic') else 'marking')] if what in ('diode', 'capacitor_polarized', 'led') else []
+    return [Piece('body', body, colour), Piece('lead', lead, 'matte metal', BOTH), *stripe]
+
+
+def top_band(body, height, colour='marking'):
+    # Keep the ink on the flat face, inside the draft and rounded shoulders.
+    x0, y0, x1, y1 = on(body, height)
+    return band(x1 - x0, y1 - y0, height, colour)
 
 
 def sod(v):
@@ -606,7 +615,8 @@ def sod(v):
     long, wide, h, t = max(v['bodyWidth'], v['bodyLength']), min(v['bodyWidth'], v['bodyLength']), v['height'], .12
     low = min(.06, .1 * h)
     long = min(long, v['leadSpan'] - 2 * v['leadLength'])
-    return [Piece('body', molded(long, wide, low, h), 'chip'), Piece('lead', gull(v['leadSpan'], v['leadLength'], long / 2, low + (h - low) / 2, t, v['leadWidth']), 'matte metal', BOTH), band(long, wide, h)]
+    body = molded(long, wide, low, h)
+    return [Piece('body', body, 'chip'), Piece('lead', gull(v['leadSpan'], v['leadLength'], long / 2, low + (h - low) / 2, t, v['leadWidth']), 'matte metal', BOTH), top_band(body, h)]
 
 
 def sodfl(v):
@@ -614,7 +624,8 @@ def sodfl(v):
     s, h, b, t = v['leadSpan'], v['height'], v['leadWidth'], .15
     long, wide = min(max(v['bodyWidth'], v['bodyLength']), s - .2), min(v['bodyWidth'], v['bodyLength'])
     lead = straight(s / 2, v['leadLength'], long / 2, t, b)
-    return [Piece('body', molded(long, wide, .025, h, mid=min(.4, t / h)), 'chip'), Piece('lead', lead, 'matte metal', BOTH), band(long, wide, h)]
+    body = molded(long, wide, .025, h, mid=min(.4, t / h))
+    return [Piece('body', body, 'chip'), Piece('lead', lead, 'matte metal', BOTH), top_band(body, h)]
 
 
 def melf(v):

@@ -186,6 +186,35 @@ def schema_for_kind(kind: str) -> List[FieldSpec]:
     return out
 
 
+# Example dimensions that change with lead count. Keep user measurements
+# intact when switching configurations in the form.
+LEAD_EXAMPLES = {
+    "sot223": {4: (2.3,), 5: (1.5,), 6: (1.27,)},
+    "side_concave": {2: (0., .7, .9), 4: (.65, .3, .4)},
+    "dfn": {2: (0., 1.4, 1.8, 1.6, 2.), 3: (.8, .35, .45, .5, .7), 4: (.8, .35, .45, .5, .7)},
+}
+
+
+def lead_example_changes(kind, fields):
+    """Suggest a matching pitch and contact sizes only for untouched examples."""
+    examples = LEAD_EXAMPLES.get(kind, {})
+    target = examples.get(fields.get("leadCount"))
+    if not target:
+        return {}
+    keys = ("pitch", "leadWidth.min", "leadWidth.max", "largePadLength.min", "largePadLength.max")[:len(target)]
+    current = tuple(fields.get(key) for key in keys)
+    if current not in examples.values() or current == target:
+        return {}
+    changes = dict(zip(keys, target))
+    for base in ("leadWidth", "largePadLength"):
+        if base + ".min" in changes and base + ".nom" in fields:
+            mid = (fields[base + ".min"] + fields[base + ".max"]) / 2
+            if abs(fields[base + ".nom"] - mid) > 1e-6:
+                return {}
+            changes[base + ".nom"] = round((changes[base + ".min"] + changes[base + ".max"]) / 2, 6)
+    return changes
+
+
 def _fields(kind: str) -> List[FieldSpec]:
     """
 

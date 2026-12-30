@@ -1,5 +1,6 @@
 """Render the actual embedded model on a temporary board with KiCad CLI."""
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 
@@ -12,6 +13,9 @@ def render(kind, element, cli):
         path = generate_footprint(kind, element, folder, with_model=True)
         footprint = Path(path).read_text(encoding="utf-8")
         footprint = footprint.replace("(layer F.Cu)", "(layer F.Cu) (at 100 100)", 1)
+        # Hide the placeholder only on the preview board. It can be larger
+        # than the package and gets clipped at the edge of small boards.
+        footprint = re.sub(r'(\(fp_text reference "REF\*\*" \(at [^)]*\)) \(layer ', r'\1 hide (layer ', footprint, count=1)
         h = element["housing"]
         span = max(middle(h.get(key)) for key in
                    ("leadSpan", "bodyWidth", "bodyLength", "columnSpan", "rowSpan", "bodyDiameter"))
@@ -29,7 +33,7 @@ def render(kind, element, cli):
 ''', encoding="utf-8")
         image = Path(folder) / "preview.png"
         height = middle(h.get("height")) or middle(h.get("bodyDiameter"))
-        zoom = min(1.0, radius / (height + 1.0))
+        zoom = min(.9, radius / (height + 1.0))
         proc = subprocess.run(
             [cli, "pcb", "render", "--width", "800", "--height", "600",
              "--rotate", "-40,0,30", "--zoom", str(zoom), "--background", "opaque",

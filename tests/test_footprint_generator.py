@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import patch
 
 from kicad_footprint_generator import step_model
-from kicad_footprint_generator.form_model import KINDS, element_from_fields, schema_for_kind
+from kicad_footprint_generator.form_model import KINDS, element_from_fields, lead_example_changes, schema_for_kind
 from kicad_footprint_generator.generate import build_pattern, generate_footprint
 
 
@@ -32,6 +32,34 @@ class GeneratorTests(unittest.TestCase):
                         for pad in pattern.pads.values():
                             self.assertGreater(min(pad.width, pad.height), 0)
                             self.assertTrue(all(map(math.isfinite, (pad.x, pad.y, pad.width, pad.height))))
+
+    def test_switch_lead_count(self):
+        for kind, counts in (("sot223", (5, 6, 4)), ("dfn", (3, 4, 2)), ("side_concave", (4, 2))):
+            fields = {key: value for _, key, value, _ in schema_for_kind(kind)}
+            for count in counts:
+                fields["leadCount"] = count
+                fields.update(lead_example_changes(kind, fields))
+                for density in "LNM":
+                    for method in ("nominal", "minmax"):
+                        with self.subTest(kind=kind, count=count, density=density, method=method):
+                            p = build_pattern(kind, example(kind, density, method, **fields))
+                            self.assertEqual(len(p.pads), count)
+            fields["pitch"] = 1.13
+            self.assertFalse(lead_example_changes(kind, fields))
+
+    def test_reject_detached_or_overlapping_leads(self):
+        for kind, count in (("sot223", 6), ("side_concave", 4), ("dfn", 3), ("dfn", 4)):
+            with self.subTest(kind=kind, count=count), self.assertRaisesRegex(ValueError, "pitch"):
+                build_pattern(kind, example(kind, leadCount=count))
+
+    def test_dfn_offset_and_copper_clearance(self):
+        fields = {"leadCount": 3, "pitch": .8, "leadWidth.min": .35, "leadWidth.max": .45,
+                  "largePadLength.nom": .6, "largePadLength.min": .5, "largePadLength.max": .7}
+        p = build_pattern("dfn", example("dfn", pitch2=.5, **fields))
+        self.assertAlmostEqual(p.pads["3"].x, .5)
+        self.assertLess(p.pads["1"].y, p.pads["2"].y)
+        with self.assertRaisesRegex(ValueError, "overlap"):
+            build_pattern("dfn", example("dfn", pitch2=.01, **fields))
 
     def test_nominal_and_tolerance_goals(self):
         for method, width, height in (("nominal", 1, 0.26), ("minmax", 1.2, 0.30)):
@@ -98,15 +126,79 @@ class StepTests(unittest.TestCase):
         self.assertFalse(body.is_inside((left - .03, 0, 2.52)))
         self.assertTrue(body.is_inside((left + .08, 0, 2.52)))
 
+    def test_stripes_fit_flat_top(self):
+        from build123d import Solid
+        from kicad_footprint_generator.bodies import MAKERS, on
+        for kind in ("sod", "sodfl", "molded"):
+            with self.subTest(kind=kind):
+                element = example(kind, componentType="diode")
+                pattern = build_pattern(kind, element)
+                sizes = step_model.parameters(kind, element["housing"], pattern.shapes)
+                body, _, stripe = MAKERS[kind](sizes)
+                x0, y0, x1, y1 = on(Solid(body.shape), sizes["height"])
+                box = Solid(stripe.shape).bounding_box()
+                self.assertTrue(x0 < box.min.X < box.max.X < 0)
+                self.assertTrue(y0 < box.min.Y < box.max.Y < y1)
+
+    def check_assembly(self, shape, pattern, sizes):
+        from build123d import Compound, Face, Pos, Wire
+
+        model = Compound(shape)
+        self.assertTrue(model.is_valid)
+        bounds = model.bounding_box()
+        self.assertAlmostEqual(bounds.min.Z, 0, delta=.0001)
+        self.assertAlmostEqual(bounds.max.Z, sizes.get("height", sizes.get("bodyDiameter")), delta=.005)
+
+        # Walk touching solids starting at the case. A lead can sit on copper
+        # even when its other end stops short of the plastic.
+        parts = sorted(model.solids(), key=lambda part: part.volume, reverse=True)
+        connected = [parts.pop(0)]
+        for part in connected:
+            if not parts:
+                break
+            for other in parts[:]:
+                if part.distance_to(other) < 1e-6:
+                    connected.append(other)
+                    parts.remove(other)
+        self.assertFalse(parts, "Detached solids in the exported assembly")
+
+        # Check the actual board plane after reimport. A tab may land on two
+        # overlapping pads with the same number, as on SOT-89.
+        feet = []
+        for part in connected:
+            box = part.bounding_box()
+            if box.min.Z < .0001:
+                feet.append((part, box))
+        pads = [p for p in pattern.shapes if p.kind == "pad" and p.pad_name and "topCopper" in p.layer]
+        self.assertEqual(len(feet), len({p.pad_name for p in pads}))
+        landed = {}
+        for p in pads:
+            face = (Face(Wire.make_circle(p.width / 2)) if p.shape == "circle"
+                    else Face.make_rect(p.width, p.height))
+            face = Pos(p.x, -p.y) * face
+            hits = [i for i, (foot, box) in enumerate(feet)
+                    if box.min.X - p.width / 2 <= p.x <= box.max.X + p.width / 2
+                    and box.min.Y - p.height / 2 <= -p.y <= box.max.Y + p.height / 2
+                    and foot.distance_to(face) < 1e-6]
+            self.assertEqual(len(hits), 1, p.pad_name)
+            self.assertEqual(landed.setdefault(hits[0], p.pad_name), p.pad_name)
+        self.assertEqual(len(landed), len(feet))
+
     def test_export_every_default_as_coloured_step(self):
         from kicad_footprint_generator.bodies import MAKERS
         from OCP.IFSelect import IFSelect_RetDone
         from OCP.STEPControl import STEPControl_Reader
         self.assertEqual(set(MAKERS), set(KINDS) - {"dip", "radial", "bridge", "mounting_hole"})
         with tempfile.TemporaryDirectory() as folder:
-            for kind in MAKERS:
-                with self.subTest(kind=kind):
-                    element = example(kind)
+            variants = [("sot223", 5), ("sot223", 6), ("dfn", 3), ("dfn", 4),
+                        ("side_concave", 4), ("sot89", 5)]
+            for kind, count in [(k, None) for k in MAKERS] + variants:
+                with self.subTest(kind=kind, count=count):
+                    fields = {key: value for _, key, value, _ in schema_for_kind(kind)}
+                    if count:
+                        fields["leadCount"] = count
+                        fields.update(lead_example_changes(kind, fields))
+                    element = example(kind, **fields)
                     pattern = build_pattern(kind, element)
                     sizes = step_model.parameters(kind, element["housing"], pattern.shapes)
                     path = Path(folder) / (kind + ".step")
@@ -116,7 +208,7 @@ class StepTests(unittest.TestCase):
                     reader = STEPControl_Reader()
                     self.assertEqual(reader.ReadFile(str(path)), IFSelect_RetDone)
                     self.assertGreater(reader.TransferRoots(), 0)
-                    self.assertFalse(reader.OneShape().IsNull())
+                    self.check_assembly(reader.OneShape(), pattern, sizes)
 
     def test_embedded_output(self):
         with tempfile.TemporaryDirectory() as folder:
