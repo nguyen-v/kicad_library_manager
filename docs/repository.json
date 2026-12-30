@@ -9,8 +9,8 @@
   },
   "packages": {
     "url": "https://nguyen-v.github.io/kicad_library_manager/packages.json",
-    "sha256": "f5c2653368a51ce8dc4e1c4bc2d2e02adbfa05bc20fe0ee41d5b9f52def33837",
-    "update_timestamp": 1794920331,
-    "update_time_utc": "2026-11-17 12:58:51"
+    "sha256": "a757f09b72cf5558697864c0f0353fcf652799de12fbdd5c59586699caf78565",
+    "update_timestamp": 1798670551,
+    "update_time_utc": "2026-12-30 22:42:31"
   }
 }
