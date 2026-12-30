@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import glob
+import io
 import json
 import os
 import re
@@ -43,7 +44,20 @@ except Exception:
     PreviewPanel = None  # type: ignore
 
 from .generate import build_pattern, generate_footprint
-from .form_model import KINDS, compute_auto_name, element_from_fields, schema_for_kind
+from .pattern.common import thermal
+from .pattern.common.naming import NAMES
+from .form_model import CALCULATION, KINDS, compute_auto_name, element_from_fields, schema_for_kind
+
+
+def _form_specs(kind):
+    specs = [CALCULATION, *schema_for_kind(kind)]
+    if kind in thermal.KINDS:
+        specs.extend([
+            ("Exposed pad paste", "thermalPaste", "windows", ["windows", "full", "none"]),
+            ("Thermal via columns", "viaColumns", 0, None),
+            ("Thermal via rows", "viaRows", 0, None),
+        ])
+    return specs
 
 
 def _run_in_bg(work, done) -> None:
@@ -384,6 +398,12 @@ class FootprintGeneratorDialog(wx.Dialog):
         outer.Add(splitter, 1, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
 
         btns = wx.BoxSizer(wx.HORIZONTAL)
+        self.embed_step = wx.CheckBox(self, label="Embed STEP model")
+        self.embed_step.SetToolTip("Requires build123d. See the optional 3D setup in README.md.")
+        btns.Add(self.embed_step, 0, wx.ALL | wx.ALIGN_CENTER_VERTICAL, 6)
+        self.preview_step = wx.Button(self, label="Preview 3D")
+        self.preview_step.Bind(wx.EVT_BUTTON, self._on_preview_step)
+        btns.Add(self.preview_step, 0, wx.ALL, 6)
         btns.AddStretchSpacer(1)
         self.gen_btn = wx.Button(self, label="Generate")
         self.gen_btn.Bind(wx.EVT_BUTTON, self._on_generate)
@@ -637,7 +657,10 @@ class FootprintGeneratorDialog(wx.Dialog):
     def _build_fields(self) -> None:
         self._clear_fields()
         kind = self.kind.GetStringSelection() or "soic"
-        specs = schema_for_kind(kind)
+        supported = kind in NAMES and kind not in ("dip", "radial")
+        self.embed_step.Enable(supported)
+        self.preview_step.Enable(supported)
+        specs = _form_specs(kind)
 
         # Group range-style fields: <base>.(min|nom|max) into one row with 3 slots.
         def _strip_range_suffix(lbl: str) -> str:
@@ -1025,7 +1048,7 @@ class FootprintGeneratorDialog(wx.Dialog):
         """
         out: Dict[str, Any] = {}
         kind = self.kind.GetStringSelection() or "soic"
-        specs = schema_for_kind(kind)
+        specs = _form_specs(kind)
 
         defaults_by_path: dict[str, float] = {}
         for _lbl, pth, dflt, _ch in specs:
@@ -1639,6 +1662,47 @@ class FootprintGeneratorDialog(wx.Dialog):
     # Actions
     # --------------------------
 
+    def _model_task(self, message, work, done):
+        """Keep wx responsive during CAD work. Snapshot all fields before starting."""
+        self.status.SetLabel(message)
+        self.Disable()
+
+        def finished(result, error):
+            if self._closing or not self:
+                return
+            self.Enable()
+            if error:
+                self.status.SetLabel("3D generation failed.")
+                wx.MessageBox(str(error), "Create footprint", wx.OK | wx.ICON_ERROR, parent=self)
+                return
+            done(result)
+
+        _run_in_bg(work, finished)
+
+    def _on_preview_step(self, _evt):
+        from .preview_3d import render
+        kind = self.kind.GetStringSelection()
+        density = self._density_for_preview()
+        try:
+            element = element_from_fields(kind=kind, density=density, name=self._override_name_for(density),
+                                          fields=self._gather_fields(include_nominal_mean=True))
+            cli = resolve_kicad_cli() if resolve_kicad_cli else "kicad-cli"
+        except Exception as exc:
+            wx.MessageBox(str(exc), "Preview 3D", wx.OK | wx.ICON_ERROR, parent=self)
+            return
+
+        def show(data):
+            self.status.SetLabel("3D preview ready.")
+            image = wx.Image(io.BytesIO(data), wx.BITMAP_TYPE_PNG)
+            with wx.Dialog(self, title=f"3D preview — {kind} ({density})") as dialog:
+                layout = wx.BoxSizer(wx.VERTICAL)
+                layout.Add(wx.StaticBitmap(dialog, bitmap=wx.Bitmap(image)))
+                layout.Add(dialog.CreateButtonSizer(wx.OK), 0, wx.ALL | wx.ALIGN_RIGHT, 8)
+                dialog.SetSizerAndFit(layout)
+                dialog.ShowModal()
+
+        self._model_task("Rendering 3D preview…", lambda: render(kind, element, cli), show)
+
     def _on_generate(self, _evt: wx.CommandEvent) -> None:
         try:
             out_dir = self._selected_out_dir()
@@ -1676,32 +1740,23 @@ class FootprintGeneratorDialog(wx.Dialog):
                     self.status.SetLabel("Generate cancelled (would overwrite existing footprint).")
                     return
 
-            paths: list[str] = []
+            elements = []
             for d, name in planned:
                 element = element_from_fields(kind=kind, density=d, name=name, fields=fields)
                 desc_override = self._override_desc_for(d)
                 if desc_override:
                     element["description_override"] = desc_override
-                p = generate_footprint(kind, element, out_dir)
-                paths.append(p)
+                elements.append(element)
 
-            if len(paths) == 1:
-                self.status.SetLabel(f"Generated: {paths[0]}")
+            embed = self.embed_step.IsEnabled() and self.embed_step.IsChecked()
+
+            def generate():
+                return [generate_footprint(kind, element, out_dir, with_model=embed) for element in elements]
+
+            if embed:
+                self._model_task("Generating footprints and STEP models…", generate, self._generated)
             else:
-                self.status.SetLabel(f"Generated {len(paths)} footprints.")
-
-            # Tell parent (main plugin) to refresh asset status if it can.
-            try:
-                owner = getattr(self, "_owner", None) or self.GetParent()
-                if owner and hasattr(owner, "_append_log"):
-                    for p in paths:
-                        owner._append_log(f"Generated footprint: {p}")  # type: ignore[misc]
-                if owner and hasattr(owner, "_refresh_assets_status"):
-                    owner._refresh_assets_status()  # type: ignore[misc]
-                if owner and hasattr(owner, "_refresh_sync_status"):
-                    owner._refresh_sync_status()  # type: ignore[misc]
-            except Exception:
-                pass
+                self._generated(generate())
 
         except Exception as e:
             self.status.SetLabel(f"Generate failed: {e}")
@@ -1711,3 +1766,20 @@ class FootprintGeneratorDialog(wx.Dialog):
                 wx.OK | wx.ICON_ERROR,
             )
 
+    def _generated(self, paths):
+        if len(paths) == 1:
+            self.status.SetLabel(f"Generated: {paths[0]}")
+        else:
+            self.status.SetLabel(f"Generated {len(paths)} footprints.")
+        # Tell parent (main plugin) to refresh asset status if it can.
+        try:
+            owner = getattr(self, "_owner", None) or self.GetParent()
+            if owner and hasattr(owner, "_append_log"):
+                for p in paths:
+                    owner._append_log(f"Generated footprint: {p}")  # type: ignore[misc]
+            if owner and hasattr(owner, "_refresh_assets_status"):
+                owner._refresh_assets_status()  # type: ignore[misc]
+            if owner and hasattr(owner, "_refresh_sync_status"):
+                owner._refresh_sync_status()  # type: ignore[misc]
+        except Exception:
+            pass

@@ -8,6 +8,7 @@ KiCad (wxPython) and also by any future CLI / tests.
 from __future__ import annotations
 
 import copy
+import re
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from .generate import DEFAULT_SETTINGS, build_pattern
@@ -21,23 +22,30 @@ KINDS: List[str] = [
     "sotfl",
     "soj",
     "sol",
+    "cfp",
     "son",
     "sot23",
     "sot223",
     "sot143",
-    "sot89_5",
+    "sot89",
     "dip",
     "pak",
     "qfp",
     "qfn",
     "pqfn",
     "cqfp",
+    "plcc",
+    "lcc",
     "bga",
     "lga",
     "cga",
     "chip",
     "chip_array",
+    "side_concave",
     "oscillator",
+    "oscillator_side",
+    "oscj",
+    "oscl",
     "crystal",
     "cae",
     "melf",
@@ -57,9 +65,129 @@ FieldSpec = Tuple[str, str, Any, Optional[List[Any]]]
 # (label, path, default, choices?)
 
 
+def _size(label: str, path: str, low: float, high: float) -> List[FieldSpec]:
+    """nominal, least and most of one dimension"""
+    return [(f"{label} nom", f"{path}.nom", round((low + high) / 2, 4), None), (f"{label} min", f"{path}.min", low, None), (f"{label} max", f"{path}.max", high, None)]
+
+
+def _body(width: Tuple[float, float], length: Tuple[float, float], height: float) -> List[FieldSpec]:
+    return _size("Body width", "bodyWidth", *width) + _size("Body length", "bodyLength", *length) + [("Height max", "height.max", height, None)]
+
+
+def _leads(count: Any, pitch: float, span: Optional[Tuple[float, float]], foot: Tuple[float, float], width: Tuple[float, float], choices: Optional[List[Any]] = None) -> List[FieldSpec]:
+    return (
+        [("Lead count", "leadCount", count, choices), ("Pitch", "pitch", pitch, None)]
+        + (_size("Lead span", "leadSpan", *span) if span else [])
+        + _size("Lead length", "leadLength", *foot)
+        + _size("Lead width", "leadWidth", *width)
+    )
+
+
+def _families() -> Dict[str, List[FieldSpec]]:
+    """
+    The kinds that pattern/common/families.py draws. The defaults are the sizes of a common part, so that every kind starts with a real one.
+    Rows of leads run along bodyLength, bodyWidth is across them. Parts with two ends: bodyLength is from end to end.
+    """
+    standoff: List[FieldSpec] = [("Standoff min (A1)", "standoff.min", 0.1, None)]
+    return {
+        # two rows
+        "sopfl": _leads(8, 0.65, (2.7, 2.9), (0.2, 0.4), (0.25, 0.35)) + _body((2.2, 2.4), (2.8, 3.0), 0.95),
+        "cfp": _leads(14, 1.27, (9.0, 9.6), (0.6, 1.0), (0.38, 0.48)) + _body((6.1, 6.5), (9.4, 9.9), 2.0) + standoff,
+        "sol": _leads(8, 1.27, (7.4, 7.8), (0.7, 1.1), (0.35, 0.5)) + _body((6.4, 6.6), (5.0, 5.3), 3.5),
+        "oscl": _leads(4, 5.08, (7.4, 7.8), (0.9, 1.3), (0.45, 0.6)) + _body((6.8, 7.0), (13.8, 14.2), 4.7),
+        "oscj": _leads(4, 5.08, (8.8, 9.2), (1.6, 2.0), (0.41, 0.51)) + _body((8.7, 8.9), (13.8, 14.2), 4.7),
+        # contacts on the wall of the body
+        "chip_array": [("Component type", "componentType", "RESCAV", ["RESCAV", "CAPCAV", "INDCAV", "RESCAXE", "RESCAXS", "RESCAF", "CAPCAF", "INDCAF"])]
+        + _leads(8, 0.8, None, (0.2, 0.4), (0.4, 0.6))
+        + _size("End lead width (RESCAXS)", "leadWidth1", 0.0, 0.0)
+        + _body((1.5, 1.7), (3.1, 3.3), 0.7),
+        "oscillator_side": [("Variant", "variant", "side-concave", ["side-concave", "side-flat"])] + _leads(6, 2.54, None, (0.9, 1.1), (1.3, 1.5)) + _body((4.85, 5.15), (6.85, 7.15), 1.4),
+        "side_concave": [("Component type", "componentType", "DIOSC", ["DIOSC", "LEDSC", "CAPSC", "FUSSC", "INDSC", "RESSC", "XTALSC"]), ("Lead count", "leadCount", 2, [2, 4]), ("Pitch (4 leads)", "pitch", 0.0, None)]
+        + _size("Lead length", "leadLength", 0.3, 0.6)
+        + _size("Lead width", "leadWidth", 0.7, 0.9)
+        + _body((1.15, 1.35), (2.9, 3.1), 0.9),
+        # four sides
+        "plcc": [("Pitch", "pitch", 1.27, None), ("Row count", "rowCount", 5, None), ("Column count", "columnCount", 5, None)]
+        + _size("Row span", "rowSpan", 9.78, 10.03)
+        + _size("Column span", "columnSpan", 9.78, 10.03)
+        + _size("Lead length", "leadLength", 1.4, 2.0)
+        + _size("Lead width", "leadWidth", 0.33, 0.53)
+        + _body((8.89, 9.04), (8.89, 9.04), 4.57),
+        "lcc": [("Pin 1", "pinOne", "center", ["center", "corner"]), ("Pitch", "pitch", 1.27, None), ("Row count", "rowCount", 5, None), ("Column count", "columnCount", 5, None)]
+        + _size("Lead length", "leadLength", 1.14, 1.4)
+        + _size("Lead width", "leadWidth", 0.56, 0.71)
+        + _body((8.69, 9.09), (8.69, 9.09), 2.0),
+        # grids
+        "lga": [("Contact shape", "shape", "square", ["square", "round"]), ("Row count", "rowCount", 8, None), ("Column count", "columnCount", 8, None), ("Horizontal pitch", "horizontalPitch", 0.8, None), ("Vertical pitch", "verticalPitch", 0.8, None)]
+        + _size("Lead length", "leadLength", 0.45, 0.55)
+        + _size("Lead width", "leadWidth", 0.45, 0.55)
+        + _body((6.9, 7.1), (6.9, 7.1), 1.1),
+        "cga": [("Row count", "rowCount", 8, None), ("Column count", "columnCount", 8, None), ("Pitch", "pitch", 1.27, None), ("Column diameter nom", "leadDiameter.nom", 0.51, None)] + _body((10.8, 11.2), (10.8, 11.2), 5.0),
+        # transistors
+        "sot223": _leads(4, 2.3, (6.7, 7.3), (0.75, 1.15), (0.66, 0.84), [4, 5, 6]) + _size("Tab lead width", "leadWidth2", 2.9, 3.1) + _body((3.3, 3.7), (6.3, 6.7), 1.8) + standoff,
+        "sot143": [("Variant (reversed: wide lead is pin 2)", "variant", "standard", ["standard", "reversed"]), ("Pitch", "pitch", 1.92, None)]
+        + _size("Lead span", "leadSpan", 2.1, 2.64)
+        + _size("Lead length", "leadLength", 0.4, 0.6)
+        + _size("Lead width", "leadWidth", 0.3, 0.5)
+        + _size("Wide lead width", "leadWidth2", 0.76, 0.94)
+        + _body((1.2, 1.4), (2.8, 3.04), 1.12)
+        + standoff,
+        "sot89": _leads(3, 1.5, (3.94, 4.25), (0.89, 1.2), (0.36, 0.48), [3, 5]) + _size("Middle lead width", "leadWidth2", 0.44, 0.56) + _size("Tab length", "tabLength", 2.6, 2.85) + _size("Tab width", "tabWidth", 1.5, 1.83) + _body((2.29, 2.6), (4.4, 4.6), 1.6),
+        "pak": _leads(2, 4.57, (9.4, 10.41), (1.4, 1.78), (0.64, 0.89)) + _size("Tab width", "tabWidth", 4.95, 5.46) + _size("Tab length", "tabLength", 5.21, 5.5) + [("Tab ledge min", "tabLedge.min", 0.89, None), ("Tab ledge max", "tabLedge.max", 1.27, None), ("Body width max", "bodyWidth.max", 6.73, None), ("Body length max", "bodyLength.max", 6.22, None), ("Height max", "height.max", 2.39, None)],
+        # two ends
+        "sod": _size("Lead span", "leadSpan", 3.55, 3.85) + _size("Lead length", "leadLength", 0.25, 0.45) + _size("Lead width", "leadWidth", 0.45, 0.65) + _body((1.4, 1.7), (2.55, 2.85), 1.35),
+        "melf": [("Component type", "componentType", "DIOMELF", ["DIOMELF", "RESMELF"])] + _size("Body length", "bodyLength", 3.3, 3.7) + _size("Body diameter", "bodyDiameter", 1.35, 1.5) + _size("Lead length", "leadLength", 0.25, 0.4),
+        "crystal": _size("Lead span", "leadSpan", 12.3, 12.9) + _size("Lead length", "leadLength", 3.6, 4.2) + _size("Lead width", "leadWidth", 0.65, 0.85) + _body((4.5, 4.85), (11.2, 11.6), 4.3),
+        "pson": _leads(8, 0.65, None, (0.35, 0.45), (0.25, 0.35))
+        + _body((2.9, 3.1), (2.9, 3.1), 0.8)
+        + [("Pull back (nom)", "pullBack.nom", 0.1, None)]
+        + _size("Thermal pad width", "tabWidth", 1.4, 1.6)
+        + _size("Thermal pad length", "tabLength", 2.2, 2.4),
+    }
+
+
+CALCULATION: FieldSpec = ("Calculation", "calculation", "minmax", ["minmax", "nominal"])  # for a form; element_from_fields takes it as an argument too
+
+# Which way a dimension runs. Length and width are easy to swap, so every label says it.
+TWO_ENDS = ("chip", "melf", "molded", "sod", "sodfl", "crystal", "side_concave", "dfn", "cae")
+FOUR_SIDES = ("qfp", "cqfp", "qfn", "pqfn", "plcc", "lcc")
+GRIDS = ("bga", "lga", "cga")
+WAYS: List[Tuple[Tuple[str, ...], Dict[str, str]]] = [
+    (("oscillator",), {"bodyLength": "from contact 1 to 2", "bodyWidth": "from contact 2 to 3", "padSeparationLength": "free space between contacts 1 and 2", "padSeparationWidth": "free space between contacts 2 and 3"}),
+    (("pak",), {"bodyLength": "in the direction of the leads, without the tab", "bodyWidth": "across the leads", "leadSpan": "lead tip to end of tab", "leadLength": "foot on the board", "tabLength": "in the direction of the leads", "tabWidth": "across the leads", "tabLedge": "tab outside of the body"}),
+    (TWO_ENDS, {"bodyLength": "from end to end", "bodyWidth": "across", "leadSpan": "tip to tip", "leadLength": "of one end, along the part", "leadWidth": "across", "leadSpace": "between the leads", "pitch": "between contacts of one end", "pitch1": "from end to end, middle to middle"}),
+    (FOUR_SIDES, {"rowCount": "leads on the left, the same on the right", "columnCount": "leads at the top, the same at the bottom", "rowSpan": "left to right, tip to tip", "columnSpan": "top to bottom, tip to tip", "bodyWidth": "left to right, without leads", "bodyLength": "top to bottom, without leads", "tabWidth": "left to right", "tabLength": "top to bottom", "leadLength": "on the board, away from the body"}),
+    (GRIDS, {"rowCount": "A, B, C, top to bottom", "columnCount": "1, 2, 3, left to right", "horizontalPitch": "between columns", "verticalPitch": "between rows", "bodyWidth": "left to right", "bodyLength": "top to bottom", "leadLength": "left to right", "leadWidth": "top to bottom"}),
+    ((), {"bodyLength": "along the row of leads", "bodyWidth": "across, without leads", "leadSpan": "across, tip to tip", "leadLength": "foot on the board", "tabWidth": "across", "tabLength": "along the row of leads"}),
+]
+
+
+def way_of(kind: str, path: str) -> str:
+    """which way the dimension runs on this kind of part, \"\" where there is nothing to mix up"""
+    if kind in ("dip", "radial", "mounting_hole", "bridge"):
+        return ""
+    if kind == "sot89" and path.startswith("tab"):
+        return "in the direction of the leads" if path.startswith("tabLength") else "across the leads"
+    return next(ways for kinds, ways in WAYS if not kinds or kind in kinds).get(path.partition(".")[0], "")
+
+
 def schema_for_kind(kind: str) -> List[FieldSpec]:
     """
-    Return a list of field definitions: (label, dotted_path, default, choices?).
+    Return a list of field definitions: (label, dotted_path, default, choices?). The label ends with nom, min or max where there are several.
+    """
+    if kind == "sot89_5":  # its name until 2026-12
+        kind = "sot89"
+    out: List[FieldSpec] = []
+    for label, path, default, choices in _fields(kind):
+        end = path.partition(".")[2]
+        words = re.sub(r",?\s*\(?\b(nom|min|max)\b\)?", "", label).strip() if end in ("nom", "min", "max") else label
+        way = way_of(kind, path)
+        out.append((words + (f" ({way})" if way else "") + (f" {end}" if words != label else ""), path, default, choices))
+    return out
+
+
+def _fields(kind: str) -> List[FieldSpec]:
+    """
 
     Ported from the original tkinter GUI logic, with minor fixes:
     - Boolean fields are explicitly booleans (so wx can use checkboxes)
@@ -72,46 +200,27 @@ def schema_for_kind(kind: str) -> List[FieldSpec]:
             (f"{prefix} max", f"{ma}", 0.0, None),
         ]
 
-    if kind == "oscillator":
-        return [
-            ("Variant", "variant", "corner-concave", ["corner-concave", "side-concave", "side-flat"]),
-            ("Lead count", "leadCount", 4, None),
-            ("Body width nom", "bodyWidth.nom", 3.2, None),
-            ("Body width min", "bodyWidth.min", 3.1, None),
-            ("Body width max", "bodyWidth.max", 3.3, None),
-            ("Body length nom", "bodyLength.nom", 2.5, None),
-            ("Body length min", "bodyLength.min", 2.4, None),
-            ("Body length max", "bodyLength.max", 2.6, None),
-            ("Height max", "height.max", 1.2, None),
-            ("Pad separation width nom", "padSeparationWidth.nom", 2.2, None),
-            ("Pad separation width min", "padSeparationWidth.min", 2.1, None),
-            ("Pad separation width max", "padSeparationWidth.max", 2.3, None),
-            ("Pad separation length nom", "padSeparationLength.nom", 1.8, None),
-            ("Pad separation length min", "padSeparationLength.min", 1.7, None),
-            ("Pad separation length max", "padSeparationLength.max", 1.9, None),
-        ]
+    if kind in _families():
+        return _families()[kind]
 
-    if kind == "pak":
-        return (
-            [("Lead count", "leadCount", 3, None), ("Pitch", "pitch", 2.29, None)]
-            + rng("Lead span", "leadSpan.nom", "leadSpan.min", "leadSpan.max")
-            + [
-                ("Lead length min", "leadLength.min", 0.4, None),
-                ("Lead length max", "leadLength.max", 0.6, None),
-                ("Lead width min", "leadWidth.min", 0.3, None),
-                ("Lead width max", "leadWidth.max", 0.5, None),
-                ("Body width max", "bodyWidth.max", 6.5, None),
-                ("Body length max", "bodyLength.max", 6.5, None),
-                ("Height max", "height.max", 2.3, None),
-                ("Tab width min", "tabWidth.min", 3.0, None),
-                ("Tab width nom", "tabWidth.nom", 3.5, None),
-                ("Tab width max", "tabWidth.max", 4.0, None),
-                ("Tab length min", "tabLength.min", 4.5, None),
-                ("Tab length nom", "tabLength.nom", 5.0, None),
-                ("Tab length max", "tabLength.max", 5.5, None),
-                ("Tab ledge min", "tabLedge.min", 0.5, None),
-            ]
-        )
+    if kind == "oscillator":  # lies along x: contact 1 at the bottom left, 2 at the bottom right
+        return [
+            ("Variant", "variant", "corner-concave", ["corner-concave"]),  # contacts on the walls: oscillator_side
+            ("Lead count", "leadCount", 4, None),
+            ("Body length nom", "bodyLength.nom", 3.2, None),
+            ("Body length min", "bodyLength.min", 3.1, None),
+            ("Body length max", "bodyLength.max", 3.3, None),
+            ("Body width nom", "bodyWidth.nom", 2.5, None),
+            ("Body width min", "bodyWidth.min", 2.4, None),
+            ("Body width max", "bodyWidth.max", 2.6, None),
+            ("Height max", "height.max", 1.2, None),
+            ("Contact gap nom", "padSeparationLength.nom", 2.2, None),
+            ("Contact gap min", "padSeparationLength.min", 2.1, None),
+            ("Contact gap max", "padSeparationLength.max", 2.3, None),
+            ("Contact gap nom", "padSeparationWidth.nom", 1.8, None),
+            ("Contact gap min", "padSeparationWidth.min", 1.7, None),
+            ("Contact gap max", "padSeparationWidth.max", 1.9, None),
+        ]
 
     if kind == "sot23":
         return [
@@ -133,6 +242,7 @@ def schema_for_kind(kind: str) -> List[FieldSpec]:
             ("Body length min", "bodyLength.min", 2.75, None),
             ("Body length max", "bodyLength.max", 3.05, None),
             ("Height max", "height.max", 1.1, None),
+            ("Standoff min (A1)", "standoff.min", 0.1, None),
         ]
 
     if kind == "sop":
@@ -155,6 +265,7 @@ def schema_for_kind(kind: str) -> List[FieldSpec]:
             ("Body length min", "bodyLength.min", 5.0, None),
             ("Body length max", "bodyLength.max", 5.2, None),
             ("Height max", "height.max", 1.1, None),
+            ("Standoff min (A1)", "standoff.min", 0.1, None),
             ("Thermal pad width nom", "tabWidth.nom", 0.0, None),
             ("Thermal pad width min", "tabWidth.min", 0.0, None),
             ("Thermal pad width max", "tabWidth.max", 0.0, None),
@@ -183,9 +294,10 @@ def schema_for_kind(kind: str) -> List[FieldSpec]:
             ("Body length min", "bodyLength.min", 4.5, None),
             ("Body length max", "bodyLength.max", 4.95, None),
             ("Height max", "height.max", 2.9, None),
+            ("Standoff min (A1)", "standoff.min", 0.1, None),
         ]
 
-    if kind in ("sopfl", "sotfl", "soj", "sol", "sot143", "sot89_5"):
+    if kind in ("sotfl", "soj"):
         if kind == "sotfl":
             base: List[FieldSpec] = [
                 ("Component type", "componentType", "ICSOFL", ["ICSOFL", "TRXSOFL"]),
@@ -203,10 +315,6 @@ def schema_for_kind(kind: str) -> List[FieldSpec]:
                 ("Lead span min", "leadSpan.min", 3.25, None),
                 ("Lead span max", "leadSpan.max", 3.65, None),
             ]
-        else:
-            base = [("Lead count", "leadCount", 8, None), ("Pitch", "pitch", 1.27, None)] + rng(
-                "Lead span", "leadSpan.nom", "leadSpan.min", "leadSpan.max"
-            )
         base += [
             ("Lead length min", "leadLength.min", 0.4 if kind == "soj" else (0.3 if kind == "sotfl" else 0.4), None),
             ("Lead length nom", "leadLength.nom", 0.7 if kind == "soj" else (0.4 if kind == "sotfl" else 0.5), None),
@@ -222,16 +330,9 @@ def schema_for_kind(kind: str) -> List[FieldSpec]:
             ("Body length max", "bodyLength.max", 3.5 if kind == "soj" else (3.1 if kind == "sotfl" else 5.1), None),
             ("Height max", "height.max", 2.24 if kind == "soj" else (0.88 if kind == "sotfl" else 1.75), None),
         ]
-        if kind in ("sot223", "sot143", "sot89_5"):
-            base += [
-                ("Lead width1 min", "leadWidth1.min", 0.3, None),
-                ("Lead width1 max", "leadWidth1.max", 0.5, None),
-                ("Lead width2 min", "leadWidth2.min", 1.0, None),
-                ("Lead width2 max", "leadWidth2.max", 2.0, None),
-            ]
         return base
 
-    if kind in ("son", "pson", "dfn"):
+    if kind in ("son", "dfn"):
         if kind == "son":
             base = [
                 ("Lead count", "leadCount", 14, None),
@@ -259,7 +360,7 @@ def schema_for_kind(kind: str) -> List[FieldSpec]:
             ]
             return base
 
-        # PSON / DFN defaults
+        # DFN defaults
         base = []
         if kind == "dfn":
             base.append(("Component type", "componentType", "capacitor", ["capacitor", "capacitor_polarized", "crystal", "diode", "diode_non_polarized", "fuse", "inductor", "led", "resistor", "transistor"]))
@@ -279,15 +380,6 @@ def schema_for_kind(kind: str) -> List[FieldSpec]:
             ("Pull back (nom)", "pullBack.nom", 0.0, None),
             ("Height max", "height.max", 1.0, None),
         ]
-        if kind == "pson":
-            base += [
-                ("Thermal pad width nom", "tabWidth.nom", 0.0, None),
-                ("Thermal pad width min", "tabWidth.min", 0.0, None),
-                ("Thermal pad width max", "tabWidth.max", 0.0, None),
-                ("Thermal pad length nom", "tabLength.nom", 0.0, None),
-                ("Thermal pad length min", "tabLength.min", 0.0, None),
-                ("Thermal pad length max", "tabLength.max", 0.0, None),
-            ]
         if kind == "dfn":
             base += [
                 ("Pitch along length (e1)", "pitch1", 1.4, None),
@@ -321,6 +413,7 @@ def schema_for_kind(kind: str) -> List[FieldSpec]:
             ("Lead width min", "leadWidth.min", 0.17, None),
             ("Lead width max", "leadWidth.max", 0.27, None),
             ("Height max", "height.max", 1.6, None),
+            ("Standoff min (A1)", "standoff.min", 0.1, None),
         ]
 
     if kind == "qfn":
@@ -376,8 +469,9 @@ def schema_for_kind(kind: str) -> List[FieldSpec]:
             ("Thermal pad length max", "tabLength.max", 0.0, None),
         ]
 
-    if kind in ("bga", "cga"):
+    if kind == "bga":
         return [
+            ("Balls", "ballType", "collapsing", ["collapsing", "non-collapsing"]),
             ("Row count", "rowCount", 10, None),
             ("Column count", "columnCount", 10, None),
             ("Pitch", "pitch", 0.8, None),
@@ -389,52 +483,6 @@ def schema_for_kind(kind: str) -> List[FieldSpec]:
             ("Body length min", "bodyLength.min", 9.8, None),
             ("Body length max", "bodyLength.max", 10.2, None),
             ("Height max", "height.max", 1.0, None),
-        ]
-
-    if kind == "chip_array":
-        return [
-            ("Component type", "componentType", "CAPCAV", ["CAPCAV", "INDCAV", "RESCAV", "INDCAF", "RESCAF", "CAPCAF"]),
-            ("Lead count", "leadCount", 8, None),
-            ("Pitch", "pitch", 0.5, None),
-            ("Lead span min", "leadSpan.min", 1.0, None),
-            ("Lead span nom", "leadSpan.nom", 1.1, None),
-            ("Lead span max", "leadSpan.max", 1.2, None),
-            ("Lead length min", "leadLength.min", 0.15, None),
-            ("Lead length max", "leadLength.max", 0.25, None),
-            ("Lead width min", "leadWidth.min", 0.15, None),
-            ("Lead width max", "leadWidth.max", 0.25, None),
-            ("Body width nom", "bodyWidth.nom", 2.0, None),
-            ("Body length nom", "bodyLength.nom", 1.6, None),
-            ("Height max", "height.max", 0.6, None),
-            ("Concave ends", "concave", False, None),
-            ("Convex E ends", "convex-e", False, None),
-            ("Convex S ends", "convex-s", False, None),
-            ("Flat ends", "flat", False, None),
-        ]
-
-    if kind == "lga":
-        return [
-            ("Row count", "rowCount", 10, None),
-            ("Column count", "columnCount", 10, None),
-            ("Horizontal pitch", "horizontalPitch", 0.8, None),
-            ("Vertical pitch", "verticalPitch", 0.8, None),
-            ("Lead length nom", "leadLength.nom", 0.3, None),
-            ("Lead width nom", "leadWidth.nom", 0.3, None),
-            ("Body width nom", "bodyWidth.nom", 10.0, None),
-            ("Body length nom", "bodyLength.nom", 10.0, None),
-            ("Height max", "height.max", 1.0, None),
-        ]
-
-    if kind == "melf":
-        return [
-            ("Body length nom", "bodyLength.nom", 3.2, None),
-            ("Body length min", "bodyLength.min", 3.1, None),
-            ("Body length max", "bodyLength.max", 3.3, None),
-            ("Body diameter nom", "bodyDiameter.nom", 1.6, None),
-            ("Body diameter min", "bodyDiameter.min", 1.5, None),
-            ("Body diameter max", "bodyDiameter.max", 1.4, None),
-            ("Lead length min", "leadLength.min", 0.2, None),
-            ("Lead length max", "leadLength.max", 0.5, None),
         ]
 
     if kind == "cae":
@@ -467,7 +515,7 @@ def schema_for_kind(kind: str) -> List[FieldSpec]:
             ]
         )
 
-    if kind in ("chip", "crystal", "molded", "sod", "sodfl"):
+    if kind in ("chip", "molded", "sodfl"):
         base: List[FieldSpec] = []
         if kind == "chip":
             base.append(("Component type", "componentType", "CAPC", ["CAPC", "RESC", "LEDC", "DIOC", "FUSC", "BEADC", "THRMC", "VARC", "INDC"]))
@@ -509,8 +557,8 @@ def schema_for_kind(kind: str) -> List[FieldSpec]:
             ("Body width min", "bodyWidth.min", 2.5 if kind == "sodfl" else (2.25 if kind == "molded" else 1.15), None),
             ("Body width max", "bodyWidth.max", 2.7 if kind == "sodfl" else (2.9 if kind == "molded" else 1.35), None),
             ("Lead length nom", "leadLength.nom", 0.975 if kind == "sodfl" else (1.125 if kind == "molded" else 0.35), None),
-            ("Lead length min", "leadLength.min", 0.975 if kind == "sodfl" else (0.75 if kind == "molded" else 0.2), None),
-            ("Lead length max", "leadLength.max", 2.025 if kind == "sodfl" else (1.5 if kind == "molded" else 0.5), None),
+            ("Lead length min", "leadLength.min", 0.75 if kind == "sodfl" else (0.75 if kind == "molded" else 0.2), None),
+            ("Lead length max", "leadLength.max", 1.2 if kind == "sodfl" else (1.5 if kind == "molded" else 0.5), None),
             ("Height max", "height.max", 1.0 if kind == "sodfl" else (1.05 if kind == "molded" else 1.0), None),
         ]
         if kind == "molded":
@@ -531,17 +579,21 @@ def schema_for_kind(kind: str) -> List[FieldSpec]:
         return [
             ("Lead span nom", "leadSpan.nom", 2.54, None),
             ("Lead diameter nom", "leadDiameter.nom", 0.6, None),
+            ("Lead diameter max", "leadDiameter.max", 0.65, None),
             ("Body diameter nom", "bodyDiameter.nom", 5.0, None),
             ("Height max", "height.max", 7.0, None),
         ]
 
     if kind == "dip":
-        return [("Lead count", "leadCount", 8, None), ("Pitch", "pitch", 2.54, None)] + rng(
-            "Lead span", "leadSpan.nom", "leadSpan.min", "leadSpan.max"
-        ) + [
+        return [
+            ("Lead count", "leadCount", 8, None),
+            ("Pitch", "pitch", 2.54, None),
+            ("Lead span nom", "leadSpan.nom", 7.62, None),
+            ("Lead diameter nom", "leadDiameter.nom", 0.5, None),
             ("Lead diameter max", "leadDiameter.max", 0.6, None),
-            ("Body length nom", "bodyLength.nom", 10.0, None),
-            ("Height nom", "height.nom", 3.0, None),
+            ("Body width nom", "bodyWidth.nom", 6.35, None),
+            ("Body length nom", "bodyLength.nom", 9.8, None),
+            ("Height max", "height.max", 5.08, None),
         ]
 
     if kind == "mounting_hole":
@@ -570,16 +622,30 @@ def _set_nested(obj: Dict[str, Any], path: str, value: Any) -> None:
     cur[parts[-1]] = value
 
 
-def element_from_fields(*, kind: str, density: str, name: str, fields: Dict[str, Any]) -> Dict[str, Any]:
+def _grid_letter(row: int) -> str:
+    """JEDEC row names skip I, O, Q, S, X and Z and continue at AA."""
+    alphabet = "ABCDEFGHJKLMNPRTUVWY"
+    result = ""
+    while row:
+        row, digit = divmod(row - 1, len(alphabet))
+        result = alphabet[digit] + result
+    return result
+
+
+def element_from_fields(*, kind: str, density: str, name: str, fields: Dict[str, Any], calculation: str = "minmax") -> Dict[str, Any]:
     """
     Build an element dict compatible with the pattern builders.
+
+    calculation: "minmax" (the formula of IPC-7351B, with the tolerances of the maker: what we use) or "nominal" (nominal sizes and their own goals, a recommendation of PCB Libraries).
     """
     settings = copy.deepcopy(DEFAULT_SETTINGS)
     settings["densityLevel"] = (density or "N").strip().upper() or "N"
+    fields = dict(fields or {})
+    settings["calculation"] = "nominal" if "nominal" in (str(calculation), str(fields.pop("calculation", ""))) else "minmax"
 
     # Some builders assume this exists
     try:
-        settings["ball"]["collapsible"] = bool(settings.get("ball", {}).get("collapsible", True))
+        settings["ball"]["collapsible"] = str((fields or {}).get("ballType", "collapsing")) != "non-collapsing"
     except Exception:
         pass
 
@@ -650,11 +716,12 @@ def element_from_fields(*, kind: str, density: str, name: str, fields: Dict[str,
     # Build pins
     lead_count = int(housing.get("leadCount", 0) or 0)
     is_grid = kind in ("bga", "cga", "lga")
-    is_quad = kind in ("qfp", "qfn", "pqfn", "cqfp")
+    is_quad = kind in ("qfp", "qfn", "pqfn", "cqfp", "plcc", "lcc")
+    letters = {}
     if is_grid and ("rowCount" in housing and "columnCount" in housing):
         row_count = int(housing["rowCount"])
         col_count = int(housing["columnCount"])
-        letters = {i: chr(ord("A") + i - 1) for i in range(1, 100)}
+        letters = {i: _grid_letter(i) for i in range(1, row_count + 1)}
         pins = {f"{letters[row]}{col}": {} for row in range(1, row_count + 1) for col in range(1, col_count + 1)}
         lead_count = row_count * col_count
     elif is_quad and ("rowCount" in housing and "columnCount" in housing):
@@ -668,7 +735,7 @@ def element_from_fields(*, kind: str, density: str, name: str, fields: Dict[str,
         pins = {str(i): {} for i in range(1, lead_count + 1)}
 
     # For two-pin families, derive leadSpan/leadWidth if absent using body ranges
-    two_pin_kinds = {"chip", "crystal", "cae", "melf", "molded", "sod", "sodfl"}
+    two_pin_kinds = {"chip", "cae", "molded", "sodfl"}
     if kind in two_pin_kinds:
         bw_obj = housing.get("bodyWidth")
         bl_obj = housing.get("bodyLength")
@@ -707,17 +774,17 @@ def element_from_fields(*, kind: str, density: str, name: str, fields: Dict[str,
         "name": (name or "").strip(),
         "housing": housing,
         "pins": pins,
-        "gridLetters": {i: chr(ord("A") + i - 1) for i in range(1, 100)},
+        "gridLetters": letters,
         "library": {"pattern": settings},
     }
     return element
 
 
-def compute_auto_name(*, kind: str, density: str, name: str, fields: Dict[str, Any]) -> str:
+def compute_auto_name(*, kind: str, density: str, name: str, fields: Dict[str, Any], calculation: str = "minmax") -> str:
     """
     Compute the auto-generated footprint name for the current inputs.
     """
-    element = element_from_fields(kind=kind, density=density, name=name, fields=fields)
+    element = element_from_fields(kind=kind, density=density, name=name, fields=fields, calculation=calculation)
     # Avoid generating files; just build to derive name
     pat = build_pattern(kind, element)
     return str(getattr(pat, "name", "") or "")

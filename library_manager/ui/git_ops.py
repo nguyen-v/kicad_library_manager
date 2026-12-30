@@ -1,12 +1,19 @@
 from __future__ import annotations
 
+import functools
 import os
 import re
 import subprocess
+import tempfile
 import threading
 import time
 import hashlib as _hashlib
 import json as _json
+
+try:
+    import fcntl
+except ImportError:  # Windows
+    fcntl = None
 
 from ..config import Config
 from .._subprocess import SUBPROCESS_NO_WINDOW
@@ -90,6 +97,67 @@ def run_git(args: list[str], cwd: str) -> str:
                 pass
             raise RuntimeError(f"{cmd} failed:\n{out}")
         return out
+
+
+def keeps_database_file(update):
+    """
+    For functions that let git update the library (first argument: repo_path).
+
+    KiCad keeps Database/parts.sqlite open and asks it again every few seconds. git puts a new file in the
+    place of the old one, so KiCad would go on reading the old rows until the library is disabled and enabled.
+    Here the new contents go into the file that KiCad has open. git sees no difference: the bytes are the same.
+    """
+
+    @functools.wraps(update)
+    def wrapped(repo_path, *args, **kwargs):
+        db = os.path.join(repo_path, "Database", "parts.sqlite")
+        # Without POSIX record locks we cannot safely update an open SQLite file.
+        # Let Git replace it normally on unsupported filesystems and platforms.
+        if fcntl is None or not os.path.isfile(db) or os.path.islink(db):
+            return update(repo_path, *args, **kwargs)
+        try:
+            directory = _git_file_path(repo_path, _git_dir(repo_path), "")
+            work = tempfile.TemporaryDirectory(prefix="parts-", dir=directory)
+        except (OSError, RuntimeError):
+            return update(repo_path, *args, **kwargs)
+        with work as folder:
+            kept = os.path.join(folder, "parts.sqlite")
+            try:
+                os.link(db, kept)
+            except OSError:
+                return update(repo_path, *args, **kwargs)
+            try:
+                return update(repo_path, *args, **kwargs)
+            finally:
+                try:
+                    if os.path.isfile(db) and not os.path.islink(db) and not os.path.samefile(db, kept):
+                        with open(db, "rb") as source, open(kept, "r+b") as target:
+                            _lock_like_sqlite(target)
+                            data = source.read()
+                            target.write(data)
+                            target.truncate(len(data))
+                        os.replace(kept, db)
+                except OSError:
+                    # Keep Git's new file if the open handle could not be refreshed.
+                    pass
+
+    return wrapped
+
+
+def _lock_like_sqlite(f, patience_s: float = 8.0) -> None:
+    """The lock that SQLite takes before it writes, so that KiCad never reads half a file. Gone when f is closed."""
+    if fcntl is None:
+        return
+    end = time.monotonic() + patience_s
+    for start, length in ((0x40000000, 1), (0x40000002, 510)):
+        while True:
+            try:
+                fcntl.lockf(f, fcntl.LOCK_EX | fcntl.LOCK_NB, length, start)
+                break
+            except OSError:
+                if time.monotonic() > end:
+                    raise
+                time.sleep(0.05)
 
 
 def git_object_exists(repo_path: str, spec: str) -> bool:
@@ -600,6 +668,7 @@ def suggest_assets_commit_message(entries: list[tuple[str, str]]) -> str:
     return "assets: " + "; ".join(parts)
 
 
+@keeps_database_file
 def git_commit_and_push_assets(repo_path: str, *, commit_message: str, prefixes: list[str] | None = None, branch: str = "main") -> str:
     """
     Commit+push local changes under Symbols/ and Footprints/ (and optionally other prefixes).
@@ -754,6 +823,7 @@ def git_sync_status(repo_path: str) -> dict[str, object]:
     return out
 
 
+@keeps_database_file
 def git_sync_ff_only(repo_path: str, *, branch: str) -> str:
     """
     Deterministic sync that ignores user git pull.rebase config.

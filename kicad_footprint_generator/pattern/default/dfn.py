@@ -1,5 +1,6 @@
 
-from ..common import calculator, courtyard, silkscreen, assembly, copper
+from ..common import calculator, copper, families
+from ..common.drawing import draw
 
 
 def _resolve_range(val, prefer='nom'):
@@ -8,81 +9,28 @@ def _resolve_range(val, prefer='nom'):
     return float(val or 0)
 
 
-def _get_dfn_component_prefix_and_details(comp_type, lead_count):
-    """Get component prefix and description details based on component type"""
-    # Component mapping with prefix, description, and tag
-    component_map = {
-        'capacitor': ('CAPDFN', 'Capacitor, DFN', 'capacitor'),
-        'capacitor_polarized': ('CAPPDFN', 'Capacitor, Polarized, DFN', 'capacitor polarized'),
-        'crystal': ('XTALDFN', 'Crystal, DFN', 'crystal'),
-        'diode': ('DIODFN', 'Diode, DFN', 'diode'),
-        'diode_non_polarized': ('DIONDFN', 'Diode, Non-polarized, DFN', 'diode non-polarized'),
-        'fuse': ('FUSDFN', 'Fuse, DFN', 'fuse'),
-        'inductor': ('INDDFN', 'Inductor, DFN', 'inductor'),
-        'led': ('LEDDFN', 'LED, DFN', 'led'),
-        'resistor': ('RESDFN', 'Resistor, DFN', 'resistor'),
-        'transistor': ('TRXDFN', 'Transistor, DFN', 'transistor')
-    }
-    
-    prefix, description_name, tag = component_map.get(comp_type, ('DIODFN', 'Diode, DFN', 'diode'))
-    
-    # Add pin count for multi-pin components 
-    if comp_type in ['diode', 'diode_non_polarized', 'resistor', 'transistor'] and lead_count > 2:
-        prefix += f"{lead_count}"
-    
-    return prefix, description_name, tag
-
-
 def build(pattern, element):
     housing = element['housing']
     settings = pattern.settings
     lead_count = int(housing.get('leadCount', 2))
     if lead_count not in (2, 3, 4):
-        lead_count = 2
-
-    # Name
-    if not getattr(pattern, 'name', None):
-        # Get component type from housing
-        comp_type = housing.get('componentType', 'diode')
-        prefix, description_name, tag = _get_dfn_component_prefix_and_details(comp_type, lead_count)
-        
-        # Extract dimensions for naming
-        bl = int(round(housing['bodyLength']['nom'] * 100))
-        bw = int(round(housing['bodyWidth']['nom'] * 100))
-        bh = int(round(housing.get('height', {}).get('max', 0) * 100))
-        ll = housing.get('leadLength', {}).get('nom', (housing.get('leadLength', {}).get('min', 0) + housing.get('leadLength', {}).get('max', 0)) / 2)
-        lw = housing.get('leadWidth', {}).get('nom', (housing.get('leadWidth', {}).get('min', 0) + housing.get('leadWidth', {}).get('max', 0)) / 2)
-        
-        # DFN component naming: PREFIX + BodyLength X BodyWidth X Height + L LeadLength X LeadWidth  
-        pattern.name = f"{prefix}{bl:03d}X{bw:03d}X{bh:03d}L{int(round(ll*100)):03d}X{int(round(lw*100)):03d}{settings['densityLevel']}"
-        
-        # Generate description and tags
-        density_desc = {'L': 'Least', 'N': 'Nominal', 'M': 'Most'}[settings['densityLevel']]
-        
-        bl_mm = housing['bodyLength']['nom']
-        bw_mm = housing['bodyWidth']['nom']
-        bh_mm = housing.get('height', {}).get('max', 0)
-        ll_mm = ll
-        lw_mm = lw
-        
-        pattern.description = (
-            f"{description_name}, {lead_count} Pin, "
-            f"Body {bl_mm:.2f}mm x {bw_mm:.2f}mm x {bh_mm:.2f}mm, "
-            f"Lead {ll_mm:.2f}mm x {lw_mm:.2f}mm, "
-            f"{density_desc} Density"
-        )
-        pattern.tags = tag
+        raise ValueError(f'a DFN of this kind has 2, 3 or 4 leads, not {lead_count}; more leads: son')
 
     # Compute small pad size via SON calculator for consistency with IPC
     son_housing = dict(housing)
-    # Use e1 (pitch along length) for SON pitch context if provided
-    e1 = housing.get('pitch1', housing.get('pitch'))
-    if e1:
-        son_housing['pitch'] = e1
+    son_housing['bottom'] = True           # the metal does not come up at the side
+    son_housing.pop('tabWidth', None)
+    son_housing['bodyWidth'] = housing['bodyLength']      # the rows face each other along the length here, across the width in the other packages
+    # A neighbour in the same column is `pitch` away, and only with 3 or 4 leads there is one. pitch1 is the way across the part:
+    # taken for the neighbour (until 2026-12) it cut the pads of 2 lead parts that are wider than long.
+    e = float(housing.get('pitch') or 0)
+    if lead_count == 2 or e <= 0:
+        son_housing.pop('pitch', None)
     pad_params = calculator.son(pattern.__dict__, son_housing)
     small_w = pad_params['width']
     small_h = pad_params['height']
     cy = pad_params['courtyard']
+    rim = calculator.goals.look('bottom', settings['densityLevel'], housing['bodyLength']['nom']).side if calculator.nominal(pattern.__dict__) else 0.0
 
     # Pitches
     # e: vertical distance between small pads (used for 4-pin configurations)
@@ -96,8 +44,8 @@ def build(pattern, element):
     pads = []
     if lead_count == 2:
         # 2-pin DFN: horizontal layout like chip components (pin 1 left, pin 2 right)
-        # Use e1 (pitch along length) for horizontal spacing
-        spacing = e1 if e1 > 0 else 2.0  # Default 2.0mm if e1 not specified
+        # Use e1 (pitch along length) for horizontal spacing; pads that had to give way inside have a new middle
+        spacing = pad_params['distance'] if pad_params['trimmed'] or e1 <= 0 else e1
         x_left = -spacing / 2.0
         x_right = spacing / 2.0
         
@@ -121,7 +69,7 @@ def build(pattern, element):
         # Large pad (pad 3) on the right side
         tab_w = _resolve_range(housing.get('largePadWidth', {'nom': 1.2}))  # Default 1.2mm if not specified
         tab_l = _resolve_range(housing.get('largePadLength', {'nom': 1.8}))  # Default 1.8mm if not specified
-        pads.append({'name': '3', 'x': x_right, 'y': 0.0, 'w': tab_l, 'h': tab_w})
+        pads.append({'name': '3', 'x': x_right, 'y': 0.0, 'w': round(tab_l + 2 * rim, 3), 'h': round(tab_w + 2 * rim, 3)})
         
     elif lead_count == 4:
         # 4-pin DFN: 2 pads on left, 2 pads on right
@@ -155,10 +103,7 @@ def build(pattern, element):
         name = p.get('name') or str(pin_num)
         pattern.pad(name, pad)
         pin_num += 1 if p.get('name') is None else 0
-    copper.postscriptum(pattern)
+    pattern.center(0, 0)
 
-    # Graphics: follow molded-style fab/silkscreen for DFN
-    silkscreen.dfn_molded_style(pattern, housing)
-    assembly.dfn_molded_style(pattern, housing)
-    courtyard.boundary(pattern, housing, cy)
-
+    either_way = lead_count == 2 and housing.get('componentType') in ('capacitor', 'crystal', 'diode_non_polarized', 'fuse', 'resistor')
+    draw(pattern, cy, families.middle_box(housing, 'bodyLength', 'bodyWidth'), marked=not either_way)

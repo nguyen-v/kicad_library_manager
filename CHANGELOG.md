@@ -1,9 +1,14 @@
 # Changelog
 
-The 1.4.x changes below are pending upstream release. The 1.4.0 development
-milestone is included in 1.4.1.
+## 1.5.0 — Unreleased
 
-## 1.4.1 — Unreleased
+- Generate and preview coloured STEP models for 37 surface-mount package families. Models travel inside the footprint. The CAD environment is optional.
+- Choose tolerance-based or nominal calculations independently of land density. Correct lead spans, toe and heel allowances, pad spacing and package orientation.
+- Add CFP, PLCC, LCC, SOT-89 variants, side contacts and oscillator families. Use consistent names, dimension labels, fabrication drawings, courtyards and pin-one marks.
+- Support exposed-pad paste windows and thermal via grids. Grid rows skip ambiguous letters, so check BGA pin assignments when replacing an existing footprint.
+- Keep the open parts database in sync across Git updates on filesystems with hard links and POSIX locks.
+
+## 1.4.1
 
 ### Added
 - Display the plugin version in the main window title, including after library switching and refresh.

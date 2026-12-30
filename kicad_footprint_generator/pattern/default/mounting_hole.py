@@ -5,7 +5,8 @@ def build(pattern, element):
     housing = element['housing']
     settings = pattern.settings
     if not getattr(pattern, 'name', None):
-        pattern.name = element['name'].upper()
+        pad = housing.get('padDiameter')
+        pattern.name = (element.get('name') or '').upper() or f"MountingHole_{housing['holeDiameter']:g}mm" + (f'_Pad{pad:g}mm' if pad else '')
 
     pad = {
         'x': 0,
@@ -55,7 +56,8 @@ def build(pattern, element):
             pattern.pad(1, via_pad)
 
     housing.setdefault('keepout', {'M': 0.5, 'N': 0.25, 'L': 0.12}[settings['densityLevel']])
-    housing.setdefault('bodyWidth', housing.get('bodyDiameter'))
+    if housing.get('bodyDiameter'):
+        housing.setdefault('bodyWidth', housing['bodyDiameter'])
     csize = {
         'radius': (housing.get('bodyWidth', {}).get('max', pad['width'])) / 2,
         'halfwidth': (housing.get('bodyWidth', {}).get('max', pad['width'])) / 2,

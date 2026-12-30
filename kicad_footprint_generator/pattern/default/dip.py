@@ -1,4 +1,6 @@
-from ..common import assembly, calculator, copper, courtyard, silkscreen
+from ..common import calculator, copper
+from ..common.drawing import draw
+from ..common.families import middle_box
 
 
 def build(pattern, element):
@@ -7,18 +9,6 @@ def build(pattern, element):
     housing['polarized'] = True
     housing.setdefault('leadWidth', housing.get('leadDiameter'))
     housing.setdefault('leadHeight', housing.get('leadDiameter'))
-
-    lead_count = 0
-    for i in range(0, housing['leadCount'] + 1):
-        if str(i) in element['pins']:
-            lead_count += 1
-
-    if not getattr(pattern, 'name', None):
-        c = 'C' if housing.get('ceramic') else ''
-        s = 'S' if housing.get('socket') else ''
-        pattern.name = (
-            f"{c}DIP{s}{int(round(housing['leadSpan']['nom']*100))}W{int(round(housing['leadWidth']['nom']*100))}P{int(round(housing['pitch']*100))}L{int(round(housing['bodyLength']['nom']*100))}H{int(round(housing['height']['nom']*100))}Q{lead_count}"
-        )
 
     # Round-off per IPC table
     pattern.sizeRoundoff = 0.05
@@ -46,8 +36,5 @@ def build(pattern, element):
         housing['bodyWidth'] = {'nom': max(bw, 0)}
     if 'bodyLength' not in housing:
         housing['bodyLength'] = {'nom': housing.get('bodyLength', {}).get('nom', 0)}
-    silkscreen.dual(pattern, housing)
-    assembly.polarized(pattern, housing)
-    cy = {'M': 1.5, 'N': 0.8, 'L': 0.2}[settings['densityLevel']]
-    courtyard.dual(pattern, housing, cy)
+    draw(pattern, {'M': 1.5, 'N': 0.8, 'L': 0.2}[settings['densityLevel']], middle_box(housing))
 

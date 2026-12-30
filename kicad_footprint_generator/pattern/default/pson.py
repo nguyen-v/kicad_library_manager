@@ -7,5 +7,6 @@ def build(pattern, element):
     pb = housing.get('pullBack')
     if pb is not None and not isinstance(pb, dict):
         housing['pullBack'] = {'nom': pb}
+    housing['pson'] = True
     _son_build(pattern, element)
 

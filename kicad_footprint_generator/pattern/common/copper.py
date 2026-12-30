@@ -100,12 +100,14 @@ def grid_array(pattern, element, pad):
     preamble(pattern, element)
     y = -v_pitch * (row_count / 2 - 0.5)
     for row in range(1, row_count + 1):
+        # JSON object keys arrive as strings.
+        letter = grid_letters[row] if row in grid_letters else grid_letters[str(row)]
         x = -h_pitch * (col_count / 2 - 0.5)
         for col in range(1, col_count + 1):
             pad_copy = dict(pad)
             pad_copy['x'] = x
             pad_copy['y'] = y
-            name = f"{grid_letters[row]}{col}"
+            name = f"{letter}{col}"
             if name in pins:
                 pattern.pad(name, pad_copy)
             x += h_pitch

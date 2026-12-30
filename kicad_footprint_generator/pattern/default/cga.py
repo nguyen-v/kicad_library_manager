@@ -1,8 +1,5 @@
-from ..common import grid_array as grid_array_mod
+from ..common import families
 
 
 def build(pattern, element):
-    housing = element['housing']
-    housing['cga'] = True
-    grid_array_mod.build(pattern, element)
-
+    families.grid(pattern, element, 'cga')

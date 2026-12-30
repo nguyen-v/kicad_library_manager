@@ -4,6 +4,7 @@ import tempfile
 from pathlib import Path
 from typing import Any, Dict
 
+from .pattern.common import naming, thermal
 from .pattern.qeda_pattern import QedaPattern
 from .kicad_writer import write_kicad_mod
 
@@ -11,6 +12,7 @@ from .kicad_writer import write_kicad_mod
 DEFAULT_SETTINGS = {
     'style': 'default',
     'densityLevel': 'N',
+    'calculation': 'minmax',        # the formula of IPC-7351B, with the tolerances of the maker; or 'nominal': nominal sizes with goals of their own (pattern/common/goals.py)
     'decimals': 3,
     'polarityMark': 'dot',
     'preferManufacturer': True,
@@ -60,37 +62,46 @@ DEFAULT_SETTINGS = {
 def build_pattern(kind: str, element: Dict[str, Any]) -> QedaPattern:
     settings = element.get('library', {}).get('pattern', DEFAULT_SETTINGS)
     decimals = settings.get('decimals', 3)
-    # IMPORTANT:
-    # Many builders only generate `pattern.description` / `pattern.tags` inside a guard like:
-    #   if not getattr(pattern, "name", None): ...
-    # The wx GUI often pre-sets element["name"] (name override), which previously prevented
-    # those builders from populating description/tags.
-    #
-    # To keep name overrides working *and* still get auto description/tags, we let builders
-    # run with an empty initial name, then re-apply the provided name after build.
-    provided_name = str(element.get("name") or "").strip()
-    pattern = QedaPattern(settings=settings, decimals=decimals, name="")
+    given = str(element.get("name") or "").strip()              # a name from the user wins
+    housing = element.get("housing") or {}
+    kind = kind.lower()
+    if kind == "oscillator" and (housing.get("side-concave") or housing.get("side-flat")):
+        kind = "oscillator_side"                                # forms that were saved before the two were separate
+    if kind == "sot89_5":
+        housing["leadCount"] = 5
+    named = "sot89" if kind == "sot89_5" else kind
+    level = settings.get("densityLevel", "N")
+    pattern = QedaPattern(settings=settings, decimals=decimals, name=given or naming.name(named, housing, level))
+    pattern.description, pattern.tags = naming.describe(named, housing, level)
     # route to builder dynamically (import relative to this package)
     from importlib import import_module
-    mod_name = f"{__package__}.pattern.default.{kind.lower()}"
+    mod_name = f"{__package__}.pattern.default.{kind}"
     try:
         mod = import_module(mod_name)
         build = getattr(mod, 'build')
     except Exception as e:
         raise ValueError(f'Unsupported kind: {kind} ({e})')
     build(pattern, element)
-    if provided_name:
-        pattern.name = provided_name
+    if kind in thermal.KINDS:
+        thermal.finish(pattern, housing)
+    if given:
+        pattern.name = given
     return pattern
 
 
-def generate_footprint(kind: str, element: Dict[str, Any], out_dir: str) -> str:
+def generate_footprint(kind: str, element: Dict[str, Any], out_dir: str, *, with_model: bool = False) -> str:
     pattern = build_pattern(kind, element)
     # Allow UI to override the auto-generated description.
     description = element.get("description") or element.get("description_override") or getattr(pattern, 'description', None)
     tags = getattr(pattern, 'tags', None)
-    content = write_kicad_mod(pattern.name, pattern.shapes, pattern.type, pattern.decimals, 
-                             descr=description, tags=tags)
+    if not pattern.name or any(c in pattern.name for c in '/\\:\"\n\r\0'):
+        raise ValueError("A footprint name must be a single valid file name.")
+    model = None
+    if with_model:
+        from .step_model import generate_model
+        model = generate_model(kind, element["housing"], pattern)
+    content = write_kicad_mod(pattern.name, pattern.shapes, pattern.type, pattern.decimals,
+                              model=model, descr=description, tags=tags)
     Path(out_dir).mkdir(parents=True, exist_ok=True)
     out_path = os.path.join(out_dir, f"{pattern.name}.kicad_mod")
     # Atomic write (avoids partially-written files on overwrite).
@@ -117,10 +128,11 @@ if __name__ == '__main__':
     parser.add_argument('--kind', required=True, help='Footprint kind, e.g., soic, sot23, bga')
     parser.add_argument('--element', required=True, help='JSON file describing element and housing')
     parser.add_argument('--out', default='./kicad/footprints', help='Output directory (.pretty) or path')
+    parser.add_argument('--step', action='store_true', help='Embed a coloured STEP model in the footprint')
     args = parser.parse_args()
 
     with open(args.element, 'r', encoding='utf-8') as f:
         element = json.load(f)
-    path = generate_footprint(args.kind, element, args.out)
+    path = generate_footprint(args.kind, element, args.out, with_model=args.step)
     print(path)
 

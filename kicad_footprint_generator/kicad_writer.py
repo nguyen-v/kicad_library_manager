@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+import json
 from typing import List, Optional
 
 
@@ -40,6 +41,9 @@ class PatternShape:
     pad_name: Optional[str] = None
 
 
+PROPERTIES = {'heatsink': 'pad_prop_heatsink', 'testpoint': 'pad_prop_testpoint', 'fiducial': 'pad_prop_fiducial_loc'}
+
+
 def _fmt(x: float, decimals: int) -> str:
     return f"{x:.{decimals}f}"
 
@@ -64,12 +68,13 @@ def _map_layers(layers: List[str]) -> str:
 
 
 def write_kicad_mod(module_name: str, shapes: List[PatternShape], pattern_type: str, decimals: int, model: Optional[dict] = None, descr: Optional[str] = None, tags: Optional[str] = None) -> str:
+    quote = lambda value: json.dumps(str(value), ensure_ascii=False)
     lines: List[str] = []
-    lines.append(f"(module {module_name} (layer F.Cu)")
+    lines.append(f"(module {quote(module_name)} (layer F.Cu)")
     if descr:
-        lines.append(f'  (descr "{descr}")')
+        lines.append(f'  (descr {quote(descr)})')
     if tags:
-        lines.append(f'  (tags "{tags}")')
+        lines.append(f'  (tags {quote(tags)})')
     attrs = []
     if pattern_type == 'smd':
         attrs.append('smd')
@@ -92,7 +97,7 @@ def write_kicad_mod(module_name: str, shapes: List[PatternShape], pattern_type: 
             # Hide value field by default, or if explicitly set to hidden
             hide = " hide" if (name_field == 'value' or s.visible is False) else ""
             lines.append(
-                f"  (fp_text {name_field} {text} (at {_fmt(s.x, decimals)} {_fmt(s.y, decimals)}{angle}){hide} (layer {_map_layers(s.layer)})"
+                f"  (fp_text {name_field} {quote(text)} (at {_fmt(s.x, decimals)} {_fmt(s.y, decimals)}{angle}){hide} (layer {_map_layers(s.layer)})"
             )
             lines.append(
                 f"    (effects (font (size {_fmt(s.fontSize or 1.0, decimals)} {_fmt(s.fontSize or 1.0, decimals)}) (thickness {_fmt(s.lineWidth or 0.12, decimals)})))"
@@ -118,12 +123,9 @@ def write_kicad_mod(module_name: str, shapes: List[PatternShape], pattern_type: 
             lines[-1] += ")"
         elif s.kind == 'pad':
             shape = s.shape or 'rect'
-            if shape == 'rectangle':
-                shape = 'rect'
-            
-            # Convert rectangular pads to round rectangles
-            if shape == 'rect':
-                shape = 'roundrect'
+            # Convert rectangular pads to round rectangles; only a mark keeps its sharp corners
+            if shape in ('rect', 'rectangle'):
+                shape = 'rect' if s.property == 'fiducial' or s.layer == ['topPaste'] else 'roundrect'
             
             pad_type = s.type
             if pad_type == 'through-hole':
@@ -133,7 +135,7 @@ def write_kicad_mod(module_name: str, shapes: List[PatternShape], pattern_type: 
             
             # KiCad 7 smooth corners and extras
             line = (
-                f"  (pad {s.pad_name} {pad_type} {shape} (at {_fmt(s.x, decimals)} {_fmt(s.y, decimals)}) (size {_fmt(s.width, decimals)} {_fmt(s.height, decimals)}) (layers {_map_layers(s.layer)})"
+                f"  (pad {s.pad_name or chr(34) * 2} {pad_type} {shape} (at {_fmt(s.x, decimals)} {_fmt(s.y, decimals)}) (size {_fmt(s.width, decimals)} {_fmt(s.height, decimals)}) (layers {_map_layers(s.layer)})"
             )
             
             # Add roundrect_rratio for roundrect pads
@@ -156,8 +158,8 @@ def write_kicad_mod(module_name: str, shapes: List[PatternShape], pattern_type: 
                 line += f"\n    (clearance {_fmt(s.clearance, decimals)})"
             if s.dieLength is not None:
                 line += f"\n    (die_length {_fmt(s.dieLength, decimals)})"
-            if s.property == 'testpoint':
-                line += "\n    (property pad_prop_testpoint)"
+            if s.property in PROPERTIES:
+                line += f"\n    (property {PROPERTIES[s.property]})"
             line += ")"
             lines.append(line)
 
@@ -165,11 +167,21 @@ def write_kicad_mod(module_name: str, shapes: List[PatternShape], pattern_type: 
     if model:
         path = model.get('path')
         if path:
-            lines.append(f"  (model {path}")
+            if "data" in model:
+                name = path.removeprefix("kicad-embed://")
+                data = model["data"]
+                wrapped = "\n        ".join(data[i:i + 76] for i in range(0, len(data), 76))
+                lines.extend([
+                    "  (embedded_files",
+                    f"    (file (name {quote(name)}) (type model)",
+                    f"      (data |{wrapped}|)",
+                    f"      (checksum {quote(model['checksum'])})))",
+                ])
+            lines.append(f"  (model {quote(path)}")
             at = model.get('at', (0, 0, 0))
             scale = model.get('scale', (1, 1, 1))
             rot = model.get('rotate', (0, 0, 0))
-            lines.append(f"    (at (xyz {at[0]} {at[1]} {at[2]}))")
+            lines.append(f"    (offset (xyz {at[0]} {at[1]} {at[2]}))")
             lines.append(f"    (scale (xyz {scale[0]} {scale[1]} {scale[2]}))")
             lines.append(f"    (rotate (xyz {rot[0]} {rot[1]} {rot[2]}))")
             lines.append("  )")

@@ -78,6 +78,11 @@ class QedaPattern:
         self.line(self.x, self.y, x, y)
         return self.moveTo(x, y)
 
+    def mark(self, x: float, y: float, size: float) -> 'QedaPattern':
+        """a square of bare copper that belongs to no pin and gets no solder: a corner of the body to line the part up with"""
+        self.shapes.append(PatternShape(kind='pad', pad_name='', x=self.cx + x, y=self.cy + y, width=size, height=size, type='smd', shape='rect', property='fiducial', layer=['topCopper', 'topMask']))
+        return self
+
     def pad(self, name: str | int, pad: dict) -> 'QedaPattern':
         n = str(name)
         shape = PatternShape(
